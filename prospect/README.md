@@ -48,6 +48,15 @@ Chosen when a company starts.
   traps and pushes oil onward (differential entrapment). Wells $7M; many small,
   stacked discoveries.
 
+## Economics
+
+Gulf of Thailand values follow field numbers: a well costs about $3M
+($1.2M rig + $0.5M/km), break-even is about 160 Mboe or 0.8 Bcf, so oil nets
+$18.75/boe and gas $3.75/Mcf (5 Mcf/boe). One section cell holds 12 kboe, so a
+typical single sand is near break-even and wells pay from stacked pay. Oil is
+quoted in Mboe/MMboe, gas in Bcf. `tools/payout.gd` reports value per level.
+The rift & fold belt keeps its abstract scale (1 MMboe per cell, $12M wells).
+
 ## Web build
 `GODOT=/path/to/godot tools/build_web.sh` exports to `../build/web`, splits the
 engine binary in two and embeds the .pck as JS so the page can be hosted as an

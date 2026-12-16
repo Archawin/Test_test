@@ -4,8 +4,9 @@ extends Control
 
 const START_CASH := 60.0   # $M
 const REGIONS := {
-	classic = {name = "Rift & fold belt", fee = 2.0, well = 12.0, rig = 4.0, per_km = 2.0, oil = 0.5, gas = 0.3},
-	got = {name = "Gulf of Thailand", fee = 1.5, well = 7.0, rig = 2.6, per_km = 1.1, oil = 0.55, gas = 0.35},
+	classic = {name = "Rift & fold belt", cash = 60.0, fee = 2.0, well = 12.0, rig = 4.0, per_km = 2.0, oil = 0.5, gas = 0.3},
+	# Gulf of Thailand: ~$3M wells, break-even ~160 Mboe or 0.8 Bcf (~$18.75/boe net).
+	got = {name = "Gulf of Thailand", cash = 20.0, fee = 0.5, well = 3.0, rig = 1.2, per_km = 0.5, oil = 18.75, gas = 18.75},
 }
 
 const BG := Color("10292b")
@@ -360,7 +361,7 @@ func _start_region(r: String) -> void:
 	PER_KM = cfg.per_km
 	OIL_VALUE = cfg.oil
 	GAS_VALUE = cfg.gas
-	cash = START_CASH
+	cash = cfg.cash
 	total_oil = 0.0
 	prospect_n = _start_at - 1
 	_start_at = 1
@@ -394,8 +395,8 @@ func _next_prospect() -> void:
 	view.set_basin(basin)
 	timeline.set_basin(basin)
 	if region == "got":
-		lbl_facts.text = ("Hot basin: oil window from %s m, gas window from %s m. Source: %s. Stacked thin channel sands; coals are bright on seismic too. Faults seal where shale gouge is high. Wells $%.1fM + $%.1fM/km · oil $%.2fM, gas $%.2fM per MMboe."
-			% [_fmt(basin.oil_window_row * Basin.DZ), _fmt(basin.gas_window_row * Basin.DZ), basin.source_quality(), RIG_COST, PER_KM, OIL_VALUE, GAS_VALUE])
+		lbl_facts.text = ("Hot basin: oil window from %s m, gas window from %s m. Source: %s. Stacked thin channel sands; coals are bright on seismic too. Faults seal where shale gouge is high. Wells $%.1fM + $%.2fM/km · nets $%.2f/boe oil, $%.2f/Mcf gas."
+			% [_fmt(basin.oil_window_row * Basin.DZ), _fmt(basin.gas_window_row * Basin.DZ), basin.source_quality(), RIG_COST, PER_KM, OIL_VALUE, GAS_VALUE / Basin.MCF_PER_BOE])
 	else:
 		lbl_facts.text = ("Oil window today: %s m and deeper. Source rock: %s. No wells yet: your first well is your first look at the rocks. Faults seal where shale gouge is high. Wells $%.0fM + $%.0fM/km · oil nets $%.1fM/MMbbl."
 			% [_fmt(basin.oil_window_row * Basin.DZ), basin.source_quality(), RIG_COST, PER_KM, OIL_VALUE])
@@ -404,6 +405,10 @@ func _next_prospect() -> void:
 
 func _on_target() -> void:
 	_update()
+
+
+func _money(v: float) -> String:
+	return ("$%.1fM" % v) if absf(v) < 10.0 else ("$%dM" % int(round(v)))
 
 
 func _min_well() -> float:
@@ -442,11 +447,11 @@ func _on_drilled(pts: PackedVector2Array) -> void:
 		best = maxf(best, res.mmbbl)
 		var parts := []
 		for p in res.pools:
-			parts.append("%s in a %s (%d MMboe)" % [basin.fluid_text(p), p.kind.to_lower(), int(basin.pool_mmbbl(p))])
+			parts.append("%s in a %s (%s)" % [basin.fluid_text(p), p.kind.to_lower(), basin.pool_vol_text(p)])
 		var stacked := " Stacked pay: %d reservoirs." % res.pools.size() if res.pools.size() > 1 else ""
 		_show_card("Discovery", Color("17803d"),
 			"; ".join(parts) + "." + stacked,
-			"%d MMboe  ·  +$%dM" % [int(res.mmbbl), int(value)], "Keep exploring", Callable())
+			"%s  ·  +%s" % [Basin.fmt_boe(res.mmbbl), _money(value)], "Keep exploring", Callable())
 	elif res.discovery:
 		_show_card("Same field", Color("6b5a1d"),
 			"This well hit a field you already found. Good appraisal, but no new oil.",
@@ -466,14 +471,14 @@ func _finish_prospect() -> void:
 			missed += basin.pool_mmbbl(p)
 	var body := ""
 	if wells_here == 0:
-		body = "You passed. " + ("Good call: nothing here was charged." if missed == 0 else "%d MMboe was waiting in the basin." % int(missed))
+		body = "You passed. " + ("Good call: nothing here was charged." if missed == 0 else "%s was waiting in the basin." % Basin.fmt_boe(missed))
 	elif missed > 0:
-		body = "Left in the ground: %d MMboe." % int(missed)
+		body = "Left in the ground: %s." % Basin.fmt_boe(missed)
 	else:
 		body = "You found every accumulation in this basin."
 	var net := value_here - spent_here
 	_show_card("Prospect %d closed" % prospect_n, Color("14302f"), body,
-		"Wells %d  ·  Found %d MMboe  ·  Net %s$%dM" % [wells_here, int(found_here), "+" if net >= 0 else "−", int(absf(net))],
+		"Wells %d  ·  Found %s  ·  Net %s%s" % [wells_here, Basin.fmt_boe(found_here), "+" if net >= 0 else "−", _money(absf(net))],
 		"See the geology", _after_reveal)
 	_update()
 
@@ -486,7 +491,7 @@ func _game_over() -> void:
 	view.set_reveal(true)
 	_show_card("Out of money", BAD,
 		"Your company can't fund another well. The run is over.",
-		"Prospects explored %d  ·  Found %d MMboe  ·  Best well %d MMboe" % [prospect_n, int(total_oil), int(best)],
+		"Prospects explored %d  ·  Found %s  ·  Best well %s" % [prospect_n, Basin.fmt_boe(total_oil), Basin.fmt_boe(best)],
 		"Start a new company", _restart)
 
 
@@ -496,9 +501,9 @@ func _restart() -> void:
 
 
 func _update() -> void:
-	lbl_cash.text = "$%dM" % int(round(cash))
+	lbl_cash.text = _money(cash)
 	lbl_cash.add_theme_color_override("font_color", INK if cash >= _min_well() else BAD)
-	lbl_oil.text = "%d MMboe" % int(total_oil)
+	lbl_oil.text = Basin.fmt_boe(total_oil)
 	lbl_prospect.text = "%s · prospect %d · level %d" % [REGIONS[region].name, prospect_n, basin.level if basin else 1]
 	var revealed: bool = view.reveal
 	btn_geology.disabled = not revealed

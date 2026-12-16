@@ -9,7 +9,9 @@ const W := 120          # columns
 const H := 80           # rows
 const DX := 100.0       # metres per column
 const DZ := 50.0        # metres per row
-const MMBBL_PER_CELL := 1.0
+const MMBBL_PER_CELL := 1.0     # rift & fold belt
+const GOT_MMBOE_PER_CELL := 0.012  # Gulf of Thailand: 12 kboe per cell
+const MCF_PER_BOE := 5.0         # 160 Mboe ~ 0.8 Bcf
 const SEAL_SGR := 0.55  # fault seals where the shale gouge ratio exceeds this
 
 enum { SHALE, SAND, SOURCE, LIME, BASE, COAL }
@@ -803,8 +805,40 @@ func _fill(seq: Array, budget: float, fluid: int) -> void:
 			budget -= 0.05
 
 
+func boe_per_cell() -> float:
+	return GOT_MMBOE_PER_CELL if style == "got" else MMBBL_PER_CELL
+
+
 func pool_mmbbl(p: Dictionary) -> float:
-	return p.oil_cells * MMBBL_PER_CELL
+	return p.oil_cells * boe_per_cell()
+
+
+## Total volume in field units: MMboe, or Mboe below 1 MMboe.
+static func fmt_boe(mmboe: float) -> String:
+	if mmboe <= 0.0:
+		return "0 boe"
+	if mmboe < 1.0:
+		return "%d Mboe" % int(round(mmboe * 1000.0))
+	if mmboe < 10.0:
+		return "%.1f MMboe" % mmboe
+	return "%d MMboe" % int(round(mmboe))
+
+
+static func fmt_bcf(mmboe: float) -> String:
+	return "%.1f Bcf" % (mmboe * MCF_PER_BOE)
+
+
+## Pool volume as a geologist would quote it: oil in boe, gas in Bcf (Gulf of Thailand).
+func pool_vol_text(p: Dictionary) -> String:
+	if style != "got":
+		return fmt_boe(pool_mmbbl(p))
+	var gas: float = p.gas_cells * boe_per_cell()
+	var oil: float = (p.oil_cells - p.gas_cells) * boe_per_cell()
+	if gas <= 0.0:
+		return fmt_boe(oil)
+	if oil < 0.01:
+		return fmt_bcf(gas)
+	return "%s + %s" % [fmt_bcf(gas), fmt_boe(oil)]
 
 
 ## "Oil", "Gas", or "Gas with an oil rim".
@@ -994,7 +1028,7 @@ func drill(cells: Array) -> Dictionary:
 		if not p.found:
 			p.found = true
 			new_mmbbl += pool_mmbbl(p)
-			new_gas += p.gas_cells * MMBBL_PER_CELL
+			new_gas += p.gas_cells * boe_per_cell()
 			new_pools.append(p)
 	var reason := "No reservoir sand encountered."
 	if sands_hit > 0 and not reasons.is_empty():

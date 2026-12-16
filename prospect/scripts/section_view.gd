@@ -431,7 +431,7 @@ func _draw_pool_labels() -> void:
 		if p.charged:
 			var full: bool = p.oil_cells >= p.cells.size()
 			var gas: bool = p.gas_cells * 2 >= p.oil_cells
-			txt = "%s %d MMboe%s" % ["Gas" if gas else "Oil", int(basin.pool_mmbbl(p)), "" if full else " · underfilled"]
+			txt = "%s %s%s" % ["Gas" if gas else "Oil", basin.pool_vol_text(p), "" if full else " · underfilled"]
 			fg = Color("fff0f0") if gas else Color("eafff0")
 			bg = C_GAS.darkened(0.45) if gas else C_OIL.darkened(0.45)
 		elif p.late and p.reached:
