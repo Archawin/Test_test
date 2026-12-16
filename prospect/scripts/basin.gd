@@ -47,7 +47,6 @@ var pools: Array = []
 var oil := PackedByteArray()
 var path := PackedByteArray()        # oil actually moved through
 var reach := PackedByteArray()       # where oil would go with unlimited charge
-var offset_well_x := 0
 var n_faults := 0
 var block: Dictionary = {}       # horst or graben, if any
 
@@ -65,7 +64,6 @@ func generate(s: int, lvl := 1) -> void:
 	_find_pools()
 	_classify()
 	_migrate()
-	_pick_offset_well()
 
 
 # ================================================================ geology
@@ -626,28 +624,6 @@ func _migrate() -> void:
 			if reach[c] == 1:
 				p.reached = true
 				break
-
-
-func _pick_offset_well() -> void:
-	var best := 6
-	var best_score := -1.0
-	for tries in 40:
-		var x := rng.randi_range(6, W - 7)
-		var hits_oil := false
-		var sands := 0
-		for z in H:
-			var i := z * W + x
-			if oil[i] == 1:
-				hits_oil = true
-			if lith[i] == SAND:
-				sands += 1
-		if hits_oil:
-			continue
-		var score := sands + rng.randf()
-		if score > best_score:
-			best_score = score
-			best = x
-	offset_well_x = best
 
 
 # ================================================================ queries

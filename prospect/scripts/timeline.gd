@@ -13,12 +13,22 @@ var font_bold: Font
 
 
 func _ready() -> void:
-	custom_minimum_size = Vector2(0, AXIS_Y + 14.0 + 3 * LANE_H)
+	custom_minimum_size = Vector2(0, AXIS_Y + 20.0 + 2 * LANE_H)
+	resized.connect(_fit)
 
 
 func set_basin(b: Basin) -> void:
 	basin = b
+	_fit()
 	queue_redraw()
+
+
+func _fit() -> void:
+	if basin == null or size.x <= 0.0:
+		return
+	var h := AXIS_Y + 20.0 + maxf(_layout().size(), 1) * LANE_H
+	if absf(custom_minimum_size.y - h) > 0.5:
+		custom_minimum_size = Vector2(0, h)
 
 
 func _x(ma: float) -> float:

@@ -343,8 +343,8 @@ func _next_prospect() -> void:
 			break
 	view.set_basin(basin)
 	timeline.set_basin(basin)
-	lbl_facts.text = ("Oil window today: %s m and deeper. Source rock: %s. Offset well W-1 at %.1f km was dry; its log is beside it. Faults seal where shale gouge is high. Well $%dM · oil nets $%.1fM/MMbbl."
-		% [_fmt(basin.oil_window_row * Basin.DZ), basin.source_quality(), (basin.offset_well_x + 0.5) * Basin.DX / 1000.0, WELL_COST, OIL_VALUE])
+	lbl_facts.text = ("Oil window today: %s m and deeper. Source rock: %s. No wells yet: your first well is your first look at the rocks. Faults seal where shale gouge is high. Well $%dM · oil nets $%.1fM/MMbbl."
+		% [_fmt(basin.oil_window_row * Basin.DZ), basin.source_quality(), WELL_COST, OIL_VALUE])
 	_update()
 
 
@@ -472,7 +472,7 @@ func _run_shots() -> void:
 	await _wait(10)
 	_shot("01_prospect")
 	# Pick a column over the biggest charged pool to show a discovery.
-	var target := basin.offset_well_x + 10
+	var target := 60
 	var bestn := 0
 	for p in basin.pools:
 		if p.oil_cells > bestn:

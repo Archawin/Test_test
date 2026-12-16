@@ -209,8 +209,6 @@ func _gui_input(event: InputEvent) -> void:
 	var r := section_rect()
 	var col := int((pos.x - r.position.x) / r.size.x * Basin.W)
 	col = clampi(col, 2, Basin.W - 3)
-	if absi(col - basin.offset_well_x) < 3:
-		return
 	for wl in wells:
 		if absi(col - wl.col) < 2:
 			return
@@ -240,8 +238,6 @@ func _draw() -> void:
 	_draw_axis(r)
 	_draw_oil_window(r)
 	_draw_tags(r)
-	# Offset well (pre-existing).
-	_draw_well(basin.offset_well_x, 1.0, Color("6d7b80"), "Offset W-1", true)
 	for wl in wells:
 		_draw_well(wl.col, 1.0, C_OIL if wl.discovery else C_LATE, "Oil" if wl.discovery else "Dry", true)
 	if drilling_col >= 0:
@@ -259,6 +255,7 @@ func _draw() -> void:
 
 
 func _draw_tags(r: Rect2) -> void:
+	var placed: Array = []
 	for t in basin.tags():
 		var x := col_to_x(t.x - 0.5)
 		var y := maxf(row_to_y(t.z), r.position.y) + 4.0
@@ -267,6 +264,15 @@ func _draw_tags(r: Rect2) -> void:
 		var f: Font = font_bold if font_bold else ThemeDB.fallback_font
 		var w := f.get_string_size(t.text, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
 		var box := Rect2(x - w * 0.5 - 5, y, w + 10, 18)
+		for k in 4:
+			var hit := false
+			for o in placed:
+				if box.grow(1).intersects(o):
+					hit = true
+			if not hit:
+				break
+			box.position.y += 21
+		placed.append(box)
 		draw_rect(box, Color(bg, 0.85))
 		draw_string(f, Vector2(box.position.x + 5, box.position.y + 14), t.text, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color.WHITE)
 
@@ -312,7 +318,7 @@ func _draw_well(col: int, progress: float, c: Color, text: String, rig: bool) ->
 	for z in int(ceil(bottom_row)):
 		var i := z * Basin.W + col
 		var lc: Color = cols[basin.lith[i]]
-		if basin.oil[i] == 1 and col != basin.offset_well_x:
+		if basin.oil[i] == 1:
 			lc = C_OIL
 		var y0 := row_to_y(z)
 		var y1 := row_to_y(minf(z + 1, bottom_row))
