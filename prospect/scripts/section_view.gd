@@ -2,8 +2,8 @@ extends Control
 ## Draws the cross-section (synthetic seismic or revealed geology), the
 ## surface with rigs, wells, and handles tapping to choose a well location.
 
-signal target_changed(col: int)
-signal drill_finished(col: int)
+signal target_changed
+signal drill_finished(pts: PackedVector2Array)
 
 const SX := 2   # image samples per column
 const SZ := 3   # image samples per row
@@ -22,14 +22,26 @@ const C_COAL := Color("161616")
 const C_PATH := Color("b6d77a")
 const C_ACCENT := Color("ff6b3d")
 const C_INK := Color("eef3ee")
+# High-contrast log colours: fluids must jump out against rock and seismic.
+const LOG_SHALE := Color("a3a8ad")
+const LOG_WATER := Color("1f6bff")
+const LOG_OIL := Color("00e05a")
+const LOG_GAS := Color("ff1f3d")
+const LOG_COAL := Color("000000")
+const LOG_SOURCE := Color("5a3a24")
+const LOG_LIME := Color("e9f1f5")
+const LOG_BASE := Color("7a5a7a")
+const LOG_COLS := [LOG_SHALE, LOG_WATER, LOG_SOURCE, LOG_LIME, LOG_BASE, LOG_COAL]
 
 var basin: Basin
 var reveal := false
 var show_geology := false
-var target_col := -1
-var wells: Array = []          # {col, discovery}
-var drilling_col := -1
+var target := Vector2(-1, -1)  # TD in cell coordinates (col, row)
+var surface_col := -1.0
+var wells: Array = []          # {pts, fluid}
+var drilling: PackedVector2Array = PackedVector2Array()
 var drill_progress := 0.0
+var _drag_rig := false
 var font: Font
 var font_bold: Font
 
@@ -46,9 +58,10 @@ func set_basin(b: Basin) -> void:
 	basin = b
 	reveal = false
 	show_geology = false
-	target_col = -1
+	target = Vector2(-1, -1)
+	surface_col = -1.0
 	wells.clear()
-	drilling_col = -1
+	drilling = PackedVector2Array()
 	_seis_tex = ImageTexture.create_from_image(_make_seismic())
 	_geo_tex = null
 	queue_redraw()
@@ -74,6 +87,22 @@ func col_to_x(col: float) -> float:
 func row_to_y(row: float) -> float:
 	var r := section_rect()
 	return r.position.y + row / Basin.H * r.size.y
+
+
+func cell_to_px(p: Vector2) -> Vector2:
+	return Vector2(col_to_x(p.x - 0.5), row_to_y(p.y))
+
+
+func has_target() -> bool:
+	return target.x >= 0.0
+
+
+func is_drilling() -> bool:
+	return not drilling.is_empty()
+
+
+func planned_path() -> PackedVector2Array:
+	return Basin.well_path(surface_col, target)
 
 
 # ---------------------------------------------------------------- images
@@ -176,51 +205,60 @@ func _make_geology() -> Image:
 
 # ---------------------------------------------------------------- drilling
 
-func start_drill(col: int) -> void:
-	drilling_col = col
+func start_drill() -> void:
+	drilling = planned_path()
 	drill_progress = 0.0
 	var tw := create_tween()
 	tw.tween_property(self, "drill_progress", 1.0, 1.8).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
 	tw.tween_callback(func():
-		drilling_col = -1
-		drill_finished.emit(col))
+		var pts := drilling
+		drilling = PackedVector2Array()
+		drill_finished.emit(pts))
 
 
-func add_well(col: int, discovery: bool) -> void:
-	wells.append({col = col, discovery = discovery})
-	if target_col == col:
-		target_col = -1
+func add_well(pts: PackedVector2Array, fluid: String) -> void:
+	wells.append({pts = pts, fluid = fluid})
+	target = Vector2(-1, -1)
+	surface_col = -1.0
 	queue_redraw()
 
 
 func _process(_d: float) -> void:
-	if drilling_col >= 0:
+	if is_drilling():
 		queue_redraw()
 
 
+## Tap or drag in the section: set the target (TD). Drag the rig along the
+## surface strip: move the surface location to deviate the well.
 func _gui_input(event: InputEvent) -> void:
-	if basin == null or reveal or drilling_col >= 0:
+	if basin == null or reveal or is_drilling():
 		return
-	var pressed := false
 	var pos := Vector2.ZERO
-	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
-		pressed = true
+	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
+		if not event.pressed:
+			return
 		pos = event.position
+		_drag_rig = pos.y < SKY_H and has_target()
 	elif event is InputEventMouseMotion and (event.button_mask & MOUSE_BUTTON_MASK_LEFT):
-		pressed = true
 		pos = event.position
-	if not pressed:
+	else:
 		return
 	var r := section_rect()
-	var col := int((pos.x - r.position.x) / r.size.x * Basin.W)
-	col = clampi(col, 2, Basin.W - 3)
-	for wl in wells:
-		if absi(col - wl.col) < 2:
-			return
-	if col != target_col:
-		target_col = col
-		target_changed.emit(col)
-		queue_redraw()
+	var col := clampf((pos.x - r.position.x) / r.size.x * Basin.W, 1.0, Basin.W - 2.0)
+	if _drag_rig:
+		var lim := Basin.max_offset(target.y)
+		surface_col = clampf(col, target.x - lim, target.x + lim)
+	else:
+		var row := clampf((pos.y - r.position.y) / r.size.y * Basin.H, 4.0, Basin.H - 0.5)
+		var deviated := has_target() and absf(surface_col - target.x) >= 0.5
+		target = Vector2(col, row)
+		if not deviated:
+			surface_col = col
+		else:
+			var lim := Basin.max_offset(row)
+			surface_col = clampf(surface_col, col - lim, col + lim)
+	target_changed.emit()
+	queue_redraw()
 	accept_event()
 
 
@@ -244,17 +282,12 @@ func _draw() -> void:
 	_draw_oil_window(r)
 	_draw_tags(r)
 	for wl in wells:
-		_draw_well(wl.col, 1.0, C_OIL if wl.discovery else C_LATE, "Oil" if wl.discovery else "Dry", true)
-	if drilling_col >= 0:
-		_draw_well(drilling_col, drill_progress, C_ACCENT, "Drilling", true)
-	elif target_col >= 0 and not reveal:
-		var x := col_to_x(target_col)
-		var y := r.position.y
-		while y < r.end.y:
-			draw_line(Vector2(x, y), Vector2(x, minf(y + 10, r.end.y)), C_ACCENT, 2.5)
-			y += 18
-		_draw_rig(x, C_ACCENT)
-		_label(Vector2(x, 16), "Drill here?", C_ACCENT, 15, true)
+		var c := C_GAS if wl.fluid == "Gas" else (C_OIL if wl.fluid == "Oil" else Color("8a8f94"))
+		_draw_well(wl.pts, 1.0, c, wl.fluid if wl.fluid != "" else "Dry")
+	if is_drilling():
+		_draw_well(drilling, drill_progress, C_ACCENT, "Drilling")
+	elif has_target() and not reveal:
+		_draw_plan()
 	if reveal:
 		_draw_pool_labels()
 
@@ -314,28 +347,72 @@ func _draw_rig(x: float, c: Color) -> void:
 	draw_circle(Vector2(x, t), 2.5, c)
 
 
-func _draw_well(col: int, progress: float, c: Color, text: String, rig: bool) -> void:
-	var x := col_to_x(col)
-	var r := section_rect()
-	var bottom_row := Basin.H * progress
-	# Lithology strip beside the bore, from what the bit has seen.
-	var cols := [C_SHALE, C_SAND, C_SOURCE, C_LIME, C_BASE, C_COAL]
-	for z in int(ceil(bottom_row)):
-		var i := z * Basin.W + col
-		var lc: Color = cols[basin.lith[i]]
-		if basin.oil[i] == Basin.GAS:
-			lc = C_GAS
-		elif basin.oil[i] == Basin.OIL:
-			lc = C_OIL
-		var y0 := row_to_y(z)
-		var y1 := row_to_y(minf(z + 1, bottom_row))
-		draw_rect(Rect2(x + 3, y0, 7, y1 - y0), lc)
-	draw_line(Vector2(x, r.position.y - 4), Vector2(x, row_to_y(bottom_row)), Color(0.08, 0.08, 0.08), 3.0)
-	if progress < 1.0:
-		draw_circle(Vector2(x, row_to_y(bottom_row)), 4.5, c)
-	if rig:
-		_draw_rig(x, c)
-		_label(Vector2(x, 14), text, c.darkened(0.25), 13, true)
+## Point at fraction t of a path's length (in cell coordinates).
+func _along(pts: PackedVector2Array, t: float) -> Array:
+	var total := 0.0
+	for i in range(1, pts.size()):
+		total += cell_to_px(pts[i]).distance_to(cell_to_px(pts[i - 1]))
+	var want := total * t
+	var out := PackedVector2Array([pts[0]])
+	for i in range(1, pts.size()):
+		var seg := cell_to_px(pts[i]).distance_to(cell_to_px(pts[i - 1]))
+		if want <= seg:
+			out.append(pts[i - 1].lerp(pts[i], want / maxf(seg, 0.001)))
+			return [out, out[-1]]
+		want -= seg
+		out.append(pts[i])
+	return [out, pts[-1]]
+
+
+func _draw_plan() -> void:
+	var pts := planned_path()
+	for i in range(1, pts.size()):
+		var a := cell_to_px(pts[i - 1])
+		var b := cell_to_px(pts[i])
+		var n := int(a.distance_to(b) / 16.0) + 1
+		for k in n:
+			draw_line(a.lerp(b, float(k) / n), a.lerp(b, (k + 0.55) / n), C_ACCENT, 2.5)
+	var t := cell_to_px(target)
+	draw_arc(t, 8.0, 0, TAU, 24, C_ACCENT, 2.5)
+	draw_line(t - Vector2(12, 0), t + Vector2(12, 0), C_ACCENT, 1.5)
+	draw_line(t - Vector2(0, 12), t + Vector2(0, 12), C_ACCENT, 1.5)
+	var sx := col_to_x(surface_col - 0.5)
+	_draw_rig(sx, C_ACCENT)
+	if absf(surface_col - target.x) >= 0.5:
+		draw_line(Vector2(sx - 22, SKY_H - 22), Vector2(sx - 30, SKY_H - 18), C_ACCENT, 2.0)
+		draw_line(Vector2(sx + 22, SKY_H - 22), Vector2(sx + 30, SKY_H - 18), C_ACCENT, 2.0)
+	_label(Vector2(sx, 14), "Drill here?", C_ACCENT, 14, true)
+
+
+## The bore drawn as a high-contrast log: what the bit saw, cell by cell.
+func _draw_well(pts: PackedVector2Array, progress: float, c: Color, text: String) -> void:
+	var cut: Array = _along(pts, progress)
+	var done: PackedVector2Array = cut[0]
+	var px := PackedVector2Array()
+	for p in done:
+		px.append(cell_to_px(p))
+	if px.size() >= 2:
+		draw_polyline(px, Color(0.05, 0.05, 0.06), 11.0)
+	for i in range(1, done.size()):
+		var a := done[i - 1]
+		var b := done[i]
+		var n := int(ceil((b - a).length() / 0.25)) + 1
+		for k in n:
+			var p0 := a.lerp(b, float(k) / n)
+			var p1 := a.lerp(b, float(k + 1) / n)
+			var m := (p0 + p1) * 0.5
+			var cell := clampi(int(m.y), 0, Basin.H - 1) * Basin.W + clampi(int(m.x), 0, Basin.W - 1)
+			var lc: Color = LOG_COLS[basin.lith[cell]]
+			if basin.oil[cell] == Basin.GAS:
+				lc = LOG_GAS
+			elif basin.oil[cell] == Basin.OIL:
+				lc = LOG_OIL
+			draw_line(cell_to_px(p0), cell_to_px(p1), lc, 7.0)
+	if progress < 1.0 and px.size() >= 1:
+		draw_circle(px[-1], 5.0, c)
+	var sx := col_to_x(pts[0].x - 0.5)
+	_draw_rig(sx, c)
+	_label(Vector2(sx, 14), text, c.darkened(0.25), 13, true)
 
 
 func _draw_pool_labels() -> void:

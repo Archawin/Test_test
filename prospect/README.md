@@ -28,6 +28,14 @@ Difficulty rises with the prospect number (1 to 5).
    scaled by source quality), migrated by invasion percolation. Traps nearest
    the kitchen fill first; later ones are underfilled or empty.
 
+## Wells
+
+Tap the section to set the well's total depth (TD); drag the rig in the sky to
+deviate it. Wells kick off at 400 m and build to at most 60°, so you can drill
+high and tight along a fault from a surface location off to the side. A well
+costs a fixed rig fee plus a rate per km of measured depth. The bore is drawn as
+a log: water blue, oil bright green, gas bright red, coal black, shale grey.
+
 ## Regions
 Chosen when a company starts.
 - **Rift & fold belt**: the classic basin above. Oil only. Wells $12M.

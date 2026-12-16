@@ -4,8 +4,8 @@ extends Control
 
 const START_CASH := 60.0   # $M
 const REGIONS := {
-	classic = {name = "Rift & fold belt", fee = 2.0, well = 12.0, oil = 0.5, gas = 0.3},
-	got = {name = "Gulf of Thailand", fee = 1.5, well = 7.0, oil = 0.55, gas = 0.35},
+	classic = {name = "Rift & fold belt", fee = 2.0, well = 12.0, rig = 4.0, per_km = 2.0, oil = 0.5, gas = 0.3},
+	got = {name = "Gulf of Thailand", fee = 1.5, well = 7.0, rig = 2.6, per_km = 1.1, oil = 0.55, gas = 0.35},
 }
 
 const BG := Color("10292b")
@@ -18,7 +18,10 @@ const BAD := Color("e2553f")
 
 var region := "classic"
 var DATA_FEE := 2.0      # $M per prospect (seismic licence)
-var WELL_COST := 12.0    # $M per well
+var WELL_COST := 12.0    # $M for a typical 4 km vertical well
+var RIG_COST := 4.0      # $M fixed per well
+var PER_KM := 2.0        # $M per km drilled (measured depth)
+var last_cost := 0.0
 var OIL_VALUE := 0.5     # $M net per MMbbl of oil
 var GAS_VALUE := 0.3     # $M net per MMboe of gas
 var value_here := 0.0
@@ -353,6 +356,8 @@ func _start_region(r: String) -> void:
 	var cfg: Dictionary = REGIONS[r]
 	DATA_FEE = cfg.fee
 	WELL_COST = cfg.well
+	RIG_COST = cfg.rig
+	PER_KM = cfg.per_km
 	OIL_VALUE = cfg.oil
 	GAS_VALUE = cfg.gas
 	cash = START_CASH
@@ -364,7 +369,7 @@ func _start_region(r: String) -> void:
 
 
 func _next_prospect() -> void:
-	if cash < DATA_FEE + WELL_COST:
+	if cash < DATA_FEE + _min_well():
 		_game_over()
 		return
 	prospect_n += 1
@@ -389,31 +394,45 @@ func _next_prospect() -> void:
 	view.set_basin(basin)
 	timeline.set_basin(basin)
 	if region == "got":
-		lbl_facts.text = ("Hot basin: oil window from %s m, gas window from %s m. Source: %s. Stacked thin channel sands; coals are bright on seismic too. Faults seal where shale gouge is high. Well $%dM · oil $%.2fM, gas $%.2fM per MMboe."
-			% [_fmt(basin.oil_window_row * Basin.DZ), _fmt(basin.gas_window_row * Basin.DZ), basin.source_quality(), WELL_COST, OIL_VALUE, GAS_VALUE])
+		lbl_facts.text = ("Hot basin: oil window from %s m, gas window from %s m. Source: %s. Stacked thin channel sands; coals are bright on seismic too. Faults seal where shale gouge is high. Wells $%.1fM + $%.1fM/km · oil $%.2fM, gas $%.2fM per MMboe."
+			% [_fmt(basin.oil_window_row * Basin.DZ), _fmt(basin.gas_window_row * Basin.DZ), basin.source_quality(), RIG_COST, PER_KM, OIL_VALUE, GAS_VALUE])
 	else:
-		lbl_facts.text = ("Oil window today: %s m and deeper. Source rock: %s. No wells yet: your first well is your first look at the rocks. Faults seal where shale gouge is high. Well $%dM · oil nets $%.1fM/MMbbl."
-			% [_fmt(basin.oil_window_row * Basin.DZ), basin.source_quality(), WELL_COST, OIL_VALUE])
+		lbl_facts.text = ("Oil window today: %s m and deeper. Source rock: %s. No wells yet: your first well is your first look at the rocks. Faults seal where shale gouge is high. Wells $%.0fM + $%.0fM/km · oil nets $%.1fM/MMbbl."
+			% [_fmt(basin.oil_window_row * Basin.DZ), basin.source_quality(), RIG_COST, PER_KM, OIL_VALUE])
 	_update()
 
 
-func _on_target(_col: int) -> void:
+func _on_target() -> void:
 	_update()
+
+
+func _min_well() -> float:
+	return RIG_COST + PER_KM * 2.0
+
+
+func _plan_cost() -> float:
+	if not view.has_target():
+		return WELL_COST
+	return RIG_COST + PER_KM * Basin.md_m(view.planned_path()) / 1000.0
 
 
 func _drill() -> void:
-	if view.target_col < 0 or cash < WELL_COST or view.drilling_col >= 0:
+	if not view.has_target() or view.is_drilling():
 		return
-	cash -= WELL_COST
-	spent_here += WELL_COST
+	var cost := _plan_cost()
+	if cash < cost:
+		return
+	last_cost = cost
+	cash -= cost
+	spent_here += cost
 	wells_here += 1
-	view.start_drill(view.target_col)
+	view.start_drill()
 	_update()
 
 
-func _on_drilled(col: int) -> void:
-	var res := basin.drill(col)
-	view.add_well(col, res.discovery)
+func _on_drilled(pts: PackedVector2Array) -> void:
+	var res := basin.drill(Basin.path_cells(pts))
+	view.add_well(pts, res.fluid)
 	if res.discovery and not res.repeat:
 		var value: float = (res.mmbbl - res.gas) * OIL_VALUE + res.gas * GAS_VALUE
 		cash += value
@@ -431,14 +450,14 @@ func _on_drilled(col: int) -> void:
 	elif res.discovery:
 		_show_card("Same field", Color("6b5a1d"),
 			"This well hit a field you already found. Good appraisal, but no new oil.",
-			"−$%dM" % int(WELL_COST), "Keep exploring", Callable())
+			"−$%.1fM" % last_cost, "Keep exploring", Callable())
 	else:
-		_show_card("Dry hole", BAD, res.reason, "−$%dM" % int(WELL_COST), "Keep exploring", Callable())
+		_show_card("Dry hole", BAD, res.reason, "−$%.1fM" % last_cost, "Keep exploring", Callable())
 	_update()
 
 
 func _finish_prospect() -> void:
-	if view.drilling_col >= 0:
+	if view.is_drilling():
 		return
 	view.set_reveal(true)
 	var missed := 0.0
@@ -478,7 +497,7 @@ func _restart() -> void:
 
 func _update() -> void:
 	lbl_cash.text = "$%dM" % int(round(cash))
-	lbl_cash.add_theme_color_override("font_color", INK if cash >= WELL_COST else BAD)
+	lbl_cash.add_theme_color_override("font_color", INK if cash >= _min_well() else BAD)
 	lbl_oil.text = "%d MMboe" % int(total_oil)
 	lbl_prospect.text = "%s · prospect %d · level %d" % [REGIONS[region].name, prospect_n, basin.level if basin else 1]
 	var revealed: bool = view.reveal
@@ -499,14 +518,18 @@ func _update() -> void:
 			btn_drill.pressed.connect(_drill)
 		btn_finish.visible = true
 		btn_finish.text = "Pass" if wells_here == 0 else "Done here"
-		if view.target_col < 0:
-			lbl_hint.text = "Tap the section to site a well"
-			btn_drill.text = "Drill · $%dM" % int(WELL_COST)
+		if not view.has_target():
+			lbl_hint.text = "Tap to set TD · drag the rig to deviate"
+			btn_drill.text = "Drill"
 			btn_drill.disabled = true
 		else:
-			lbl_hint.text = "Well at %.1f km" % ((view.target_col + 0.5) * Basin.DX / 1000.0)
-			btn_drill.text = "Drill · $%dM" % int(WELL_COST)
-			btn_drill.disabled = cash < WELL_COST or view.drilling_col >= 0
+			var pts: PackedVector2Array = view.planned_path()
+			var cost := _plan_cost()
+			var inc := Basin.inclination_deg(pts)
+			lbl_hint.text = ("TD %s m · %s · MD %.1f km" % [_fmt(view.target.y * Basin.DZ),
+				"vertical" if inc < 1.0 else "%d° deviated" % int(round(inc)), Basin.md_m(pts) / 1000.0])
+			btn_drill.text = "Drill · $%.1fM" % cost
+			btn_drill.disabled = cash < cost or view.is_drilling()
 
 
 func _fmt(m: float) -> String:
@@ -524,12 +547,17 @@ func _run_shots() -> void:
 	_shot("01_prospect")
 	# Pick a column over the biggest charged pool to show a discovery.
 	var target := 60
+	var target_row := 40
 	var bestn := 0
 	for p in basin.pools:
 		if p.oil_cells > bestn:
 			bestn = p.oil_cells
 			target = p.crest % Basin.W
-	view.target_col = target
+			target_row = p.crest / Basin.W
+	var crest_row := float(target_row) + 3.0
+	view.target = Vector2(target + 0.5, crest_row)
+	var off := minf(8.0, Basin.max_offset(crest_row) - 0.5)
+	view.surface_col = clampf(target + 0.5 + (off if target < Basin.W / 2 else -off), 0.5, Basin.W - 0.5)
 	view.queue_redraw()
 	_update()
 	await _wait(4)

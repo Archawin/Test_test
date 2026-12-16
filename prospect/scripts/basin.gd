@@ -905,13 +905,65 @@ func tags() -> Array:
 	return out
 
 
-## Result of drilling a vertical well at column x.
-func drill(x: int) -> Dictionary:
+# ================================================================ wells
+
+const KOP_ROWS := 8.0          # kick-off point: 400 m below the surface
+const MAX_INC_DEG := 60.0
+
+
+## Well path in cell coordinates: vertical to the kick-off point, then a
+## straight slant to the target (TD). Vertical if the surface is above it.
+static func well_path(surface_col: float, target: Vector2) -> PackedVector2Array:
+	if absf(target.x - surface_col) < 0.5 or target.y <= KOP_ROWS + 1.0:
+		return PackedVector2Array([Vector2(target.x, 0.0), target])
+	return PackedVector2Array([Vector2(surface_col, 0.0), Vector2(surface_col, KOP_ROWS), target])
+
+
+## Furthest the surface location may sit from the target (in columns).
+static func max_offset(target_row: float) -> float:
+	if target_row <= KOP_ROWS + 1.0:
+		return 0.0
+	return tan(deg_to_rad(MAX_INC_DEG)) * (target_row - KOP_ROWS) * DZ / DX
+
+
+static func md_m(pts: PackedVector2Array) -> float:
+	var md := 0.0
+	for i in range(1, pts.size()):
+		var d := pts[i] - pts[i - 1]
+		md += Vector2(d.x * DX, d.y * DZ).length()
+	return md
+
+
+static func inclination_deg(pts: PackedVector2Array) -> float:
+	var d := pts[-1] - pts[-2]
+	return rad_to_deg(atan2(absf(d.x * DX), d.y * DZ))
+
+
+## Cells the bore passes through, in drilling order.
+static func path_cells(pts: PackedVector2Array) -> Array:
+	var out := []
+	var seen := {}
+	for i in range(1, pts.size()):
+		var a := pts[i - 1]
+		var b := pts[i]
+		var n := int(ceil((b - a).length() / 0.2)) + 1
+		for k in n + 1:
+			var p := a.lerp(b, float(k) / n)
+			var x := clampi(int(p.x), 0, W - 1)
+			var z := clampi(int(p.y), 0, H - 1)
+			var c := z * W + x
+			if not seen.has(c):
+				seen[c] = true
+				out.append(c)
+	return out
+
+
+## Result of drilling a well through the given cells (vertical or deviated).
+func drill(cells: Array) -> Dictionary:
 	var found := []
 	var reasons := []
 	var sands_hit := 0
-	for z in H:
-		var i := z * W + x
+	for i in cells:
 		if lith[i] != SAND:
 			continue
 		sands_hit += 1
@@ -948,7 +1000,12 @@ func drill(x: int) -> Dictionary:
 	if sands_hit > 0 and not reasons.is_empty():
 		reasons.sort_custom(func(a, b): return a.prio > b.prio)
 		reason = reasons[0].text
+	var gas_hit := false
+	for pid in found:
+		if pools[pid].gas_cells * 2 >= pools[pid].oil_cells:
+			gas_hit = true
 	return {
+		fluid = "" if found.is_empty() else ("Gas" if gas_hit else "Oil"),
 		discovery = not found.is_empty(),
 		repeat = not found.is_empty() and new_pools.is_empty(),
 		mmbbl = new_mmbbl, gas = new_gas, pools = new_pools, reason = reason,
