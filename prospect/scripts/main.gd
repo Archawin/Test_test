@@ -35,6 +35,8 @@ var basin: Basin
 var wells_here := 0
 var found_here := 0.0
 var spent_here := 0.0
+var dry_streak := 0      # consecutive dry holes; 3 and the board fires you
+const MAX_DRY := 3
 
 var f_reg: Font
 var f_semi: Font
@@ -366,6 +368,7 @@ func _start_region(r: String) -> void:
 	prospect_n = _start_at - 1
 	_start_at = 1
 	best = 0.0
+	dry_streak = 0
 	_next_prospect()
 
 
@@ -438,6 +441,10 @@ func _drill() -> void:
 func _on_drilled(pts: PackedVector2Array) -> void:
 	var res := basin.drill(Basin.path_cells(pts))
 	view.add_well(pts, res.fluid)
+	dry_streak = 0 if res.discovery else dry_streak + 1
+	if dry_streak >= MAX_DRY:
+		_fired(res.reason)
+		return
 	if res.discovery and not res.repeat:
 		var value: float = (res.mmbbl - res.gas) * OIL_VALUE + res.gas * GAS_VALUE
 		cash += value
@@ -457,7 +464,8 @@ func _on_drilled(pts: PackedVector2Array) -> void:
 			"This well hit a field you already found. Good appraisal, but no new oil.",
 			"−$%.1fM" % last_cost, "Keep exploring", Callable())
 	else:
-		_show_card("Dry hole", BAD, res.reason, "−$%.1fM" % last_cost, "Keep exploring", Callable())
+		var warn := "" if dry_streak < MAX_DRY - 1 else "\n\nThat's %d dry holes in a row. One more and the board fires you." % dry_streak
+		_show_card("Dry hole", BAD, res.reason + warn, "−$%.1fM  ·  dry holes in a row %d/%d" % [last_cost, dry_streak, MAX_DRY], "Keep exploring", Callable())
 	_update()
 
 
@@ -495,6 +503,15 @@ func _game_over() -> void:
 		"Start a new company", _restart)
 
 
+func _fired(reason: String) -> void:
+	view.set_reveal(true)
+	_show_card("You're fired!", BAD,
+		"Three dry holes in a row. The board has lost confidence in your exploration program.\n\nLast well: " + reason,
+		"Prospects explored %d  ·  Found %s  ·  Best well %s" % [prospect_n, Basin.fmt_boe(total_oil), Basin.fmt_boe(best)],
+		"Start a new company", _restart)
+	_update()
+
+
 func _restart() -> void:
 	run_seed += 1
 	_new_run()
@@ -505,6 +522,9 @@ func _update() -> void:
 	lbl_cash.add_theme_color_override("font_color", INK if cash >= _min_well() else BAD)
 	lbl_oil.text = Basin.fmt_boe(total_oil)
 	lbl_prospect.text = "%s · prospect %d · level %d" % [REGIONS[region].name, prospect_n, basin.level if basin else 1]
+	if dry_streak > 0:
+		lbl_prospect.text += " · dry %d/%d" % [dry_streak, MAX_DRY]
+	lbl_prospect.add_theme_color_override("font_color", BAD if dry_streak >= MAX_DRY - 1 else MUTED)
 	var revealed: bool = view.reveal
 	btn_geology.disabled = not revealed
 	btn_seismic.modulate = Color.WHITE if not view.show_geology else Color(1, 1, 1, 0.6)

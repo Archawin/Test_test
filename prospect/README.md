@@ -36,6 +36,12 @@ high and tight along a fault from a surface location off to the side. A well
 costs a fixed rig fee plus a rate per km of measured depth. The bore is drawn as
 a log: water blue, oil bright green, gas bright red, coal black, shale grey.
 
+## Getting fired
+
+Three dry holes in a row and the board fires you: the run ends. A discovery,
+or a well that hits a field you already found, resets the count. The count
+carries across prospects, and passing does not reset it.
+
 ## Regions
 Chosen when a company starts.
 - **Rift & fold belt**: the classic basin above. Oil only. Wells $12M.
