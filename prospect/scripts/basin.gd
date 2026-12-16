@@ -288,7 +288,8 @@ func _structure_got() -> void:
 	n_faults = 0
 	tilt = rng.randf_range(-0.03, 0.03)
 	age_charge = rng.randi_range(4, 10)
-	richness = 2.0 if level == 1 else rng.randf_range(0.6, 1.3) if level < 4 else rng.randf_range(0.45, 1.0)
+	# Level 1 is the tutorial: a basin holds roughly 5x the cost of a well.
+	richness = 0.4 if level == 1 else rng.randf_range(0.6, 1.3) if level < 4 else rng.randf_range(0.45, 1.0)
 	var nf := clampi(3 + level, 4, 8)
 	var step := 104.0 / nf
 	var xs := []
