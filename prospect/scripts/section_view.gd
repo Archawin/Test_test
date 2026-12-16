@@ -16,7 +16,9 @@ const C_SOURCE := Color("3b2f2a")
 const C_LIME := Color("a9c3cf")
 const C_BASE := Color("5a4658")
 const C_OIL := Color("2fbf5b")
-const C_LATE := Color("e2553f")
+const C_LATE := Color("9b6bd6")
+const C_GAS := Color("e5484d")
+const C_COAL := Color("161616")
 const C_PATH := Color("b6d77a")
 const C_ACCENT := Color("ff6b3d")
 const C_INK := Color("eef3ee")
@@ -76,9 +78,10 @@ func row_to_y(row: float) -> float:
 
 # ---------------------------------------------------------------- images
 
-func _impedance(l: int, oily: bool) -> float:
+func _impedance(l: int, fluid: int) -> float:
 	match l:
-		Basin.SAND: return 7.12 if oily else 7.3
+		Basin.SAND: return 6.3 if fluid == Basin.GAS else (7.12 if fluid == Basin.OIL else 7.3)
+		Basin.COAL: return 4.3
 		Basin.SOURCE: return 5.3
 		Basin.LIME: return 9.6
 		Basin.BASE: return 11.5
@@ -109,7 +112,7 @@ func _make_seismic() -> Image:
 			var z := (sz + 0.5) / SZ
 			var l := basin.lith_at(x, z)
 			var cell := int(z) * Basin.W + int(x)
-			imp[sz] = _impedance(l, basin.oil[cell] == 1)
+			imp[sz] = _impedance(l, basin.oil[cell])
 		var refl := PackedFloat32Array()
 		refl.resize(h)
 		for sz in range(1, h):
@@ -146,7 +149,7 @@ func _make_geology() -> Image:
 	var w := Basin.W * SX
 	var h := Basin.H * SZ
 	var img := Image.create(w, h, false, Image.FORMAT_RGB8)
-	var cols := [C_SHALE, C_SAND, C_SOURCE, C_LIME, C_BASE]
+	var cols := [C_SHALE, C_SAND, C_SOURCE, C_LIME, C_BASE, C_COAL]
 	for sx in w:
 		var x := (sx + 0.5) / SX
 		for sz in h:
@@ -156,7 +159,9 @@ func _make_geology() -> Image:
 			var cell := int(z) * Basin.W + int(x)
 			if l == Basin.SAND and basin.lith[cell] == Basin.SAND:
 				var pid := basin.pool_of[cell]
-				if basin.oil[cell] == 1:
+				if basin.oil[cell] == Basin.GAS:
+					c = C_GAS
+				elif basin.oil[cell] == Basin.OIL:
 					c = C_OIL
 				elif pid >= 0 and basin.pools[pid].late and basin.pools[pid].reached:
 					c = c.lerp(C_LATE, 0.55)
@@ -314,11 +319,13 @@ func _draw_well(col: int, progress: float, c: Color, text: String, rig: bool) ->
 	var r := section_rect()
 	var bottom_row := Basin.H * progress
 	# Lithology strip beside the bore, from what the bit has seen.
-	var cols := [C_SHALE, C_SAND, C_SOURCE, C_LIME, C_BASE]
+	var cols := [C_SHALE, C_SAND, C_SOURCE, C_LIME, C_BASE, C_COAL]
 	for z in int(ceil(bottom_row)):
 		var i := z * Basin.W + col
 		var lc: Color = cols[basin.lith[i]]
-		if basin.oil[i] == 1:
+		if basin.oil[i] == Basin.GAS:
+			lc = C_GAS
+		elif basin.oil[i] == Basin.OIL:
 			lc = C_OIL
 		var y0 := row_to_y(z)
 		var y1 := row_to_y(minf(z + 1, bottom_row))
@@ -334,9 +341,10 @@ func _draw_well(col: int, progress: float, c: Color, text: String, rig: bool) ->
 func _draw_pool_labels() -> void:
 	var boxes: Array = []
 	var order := basin.pools.duplicate()
-	order.sort_custom(func(a, b): return a.oil_cells > b.oil_cells)
+	order.sort_custom(func(a, b): return a.oil_cells * 1000 + a.cells.size() > b.oil_cells * 1000 + b.cells.size())
+	var empties := 0
 	for p in order:
-		if p.cells.size() < 6:
+		if p.cells.size() < 6 or (p.charged and p.oil_cells < 3):
 			continue
 		var crest: int = p.crest
 		var pos := Vector2(col_to_x(crest % Basin.W), row_to_y(crest / Basin.W) - 6)
@@ -345,14 +353,16 @@ func _draw_pool_labels() -> void:
 		var bg := Color.BLACK
 		if p.charged:
 			var full: bool = p.oil_cells >= p.cells.size()
-			txt = "%d MMbbl%s" % [int(basin.pool_mmbbl(p)), "" if full else " · underfilled"]
-			fg = Color("eafff0")
-			bg = C_OIL.darkened(0.45)
+			var gas: bool = p.gas_cells * 2 >= p.oil_cells
+			txt = "%s %d MMboe%s" % ["Gas" if gas else "Oil", int(basin.pool_mmbbl(p)), "" if full else " · underfilled"]
+			fg = Color("fff0f0") if gas else Color("eafff0")
+			bg = C_GAS.darkened(0.45) if gas else C_OIL.darkened(0.45)
 		elif p.late and p.reached:
 			txt = "Too late"
 			fg = Color("ffe1da")
 			bg = C_LATE.darkened(0.35)
-		elif p.reached and p.cells.size() >= 8:
+		elif p.reached and p.cells.size() >= 10 and empties < 3:
+			empties += 1
 			txt = "Charge ran out"
 			fg = Color("e8f0ff")
 			bg = Color("3a5a8a")

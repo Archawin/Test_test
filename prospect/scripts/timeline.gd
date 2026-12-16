@@ -49,9 +49,9 @@ func _layout() -> Array:
 	for e in basin.events():
 		if e.kind == "charge":
 			continue
-		var text := "%s %d Ma" % [e.text, e.age]
+		var text := "%s %d–%d Ma" % [e.text, e.age, e.age2] if e.has("age2") else "%s %d Ma" % [e.text, e.age]
 		var w := _f(true).get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, 13).x
-		var x := clampf(_x(e.age) - w * 0.5, 2.0, maxf(size.x - w - 2.0, 2.0))
+		var x := clampf(_x(_mid(e)) - w * 0.5, 2.0, maxf(size.x - w - 2.0, 2.0))
 		var lane := 0
 		while true:
 			if lane >= lanes.size():
@@ -67,6 +67,10 @@ func _layout() -> Array:
 		lanes[lane].append([x, x + w])
 		placed.append({e = e, text = text, x = x, lane = lane})
 	return _pack(lanes, placed)
+
+
+func _mid(e: Dictionary) -> float:
+	return (e.age + e.age2) * 0.5 if e.has("age2") else float(e.age)
 
 
 func _pack(lanes: Array, placed: Array) -> Array:
@@ -103,7 +107,9 @@ func _draw() -> void:
 	for lane in lanes.size():
 		for p in lanes[lane]:
 			var c: Color = COLORS[p.e.kind]
-			var ex := _x(p.e.age)
+			var ex := _x(_mid(p.e))
+			if p.e.has("age2"):
+				draw_line(Vector2(_x(p.e.age), y), Vector2(_x(p.e.age2), y), c, 8.0)
 			var ty := y + 14.0 + (lane + 1) * LANE_H - 4.0
 			draw_line(Vector2(ex, y), Vector2(ex, ty - 13.0), Color(c, 0.5), 1.5)
 			draw_circle(Vector2(ex, y), 6.0, c)

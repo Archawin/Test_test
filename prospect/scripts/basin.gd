@@ -12,15 +12,17 @@ const DZ := 50.0        # metres per row
 const MMBBL_PER_CELL := 1.0
 const SEAL_SGR := 0.55  # fault seals where the shale gouge ratio exceeds this
 
-enum { SHALE, SAND, SOURCE, LIME, BASE }
+enum { SHALE, SAND, SOURCE, LIME, BASE, COAL }
 
-const LITH_NAME := ["Shale", "Sandstone", "Source rock", "Limestone", "Basement"]
+const LITH_NAME := ["Shale", "Sandstone", "Source rock", "Limestone", "Basement", "Coal"]
+enum { NONE, OIL, GAS }   # fluid in a cell
 
 static var force_block := ""   # debug: "horst" or "graben"
 
 var rng := RandomNumberGenerator.new()
 var seed_value := 0
 var level := 1
+var style := "classic"         # "classic" or "got" (Gulf of Thailand)
 
 # Stratigraphy
 var old_layers: Array = []     # top down: {lith, thick, pinch_x}
@@ -37,6 +39,7 @@ var age_unconf := 0
 var age_charge := 0
 var richness := 1.0
 var oil_window_row := 0
+var gas_window_row := 999
 
 # Present-day results
 var g: Dictionary = {}               # present grid (lith, mask, bh, bv, ...)
@@ -51,9 +54,10 @@ var n_faults := 0
 var block: Dictionary = {}       # horst or graben, if any
 
 
-func generate(s: int, lvl := 1) -> void:
+func generate(s: int, lvl := 1, st := "classic") -> void:
 	seed_value = s
 	level = lvl
+	style = st
 	rng.seed = s
 	_make_stratigraphy()
 	_make_structure()
@@ -70,6 +74,9 @@ func generate(s: int, lvl := 1) -> void:
 
 func _make_stratigraphy() -> void:
 	old_layers.clear()
+	if style == "got":
+		_strat_got()
+		return
 	for i in rng.randi_range(3, 4):
 		old_layers.append({lith = SHALE, thick = rng.randf_range(3.0, 5.0), pinch_x = -1.0})
 		old_layers.append({lith = SAND, thick = rng.randf_range(1.5, 2.5), pinch_x = -1.0})
@@ -106,6 +113,10 @@ func _make_stratigraphy() -> void:
 
 func _make_structure() -> void:
 	structs.clear()
+	if style == "got":
+		_structure_got()
+		_finish_structure(24.0)
+		return
 	var n_folds := 1
 	var n_flt := 1
 	var unconf := false
@@ -179,6 +190,10 @@ func _make_structure() -> void:
 	if unconf:
 		structs.append({type = "unconf", age = age_unconf, name = "U"})
 		structs.append({type = "otilt", age = age_unconf + 1, tilt = rng.randf_range(0.06, 0.16) * (1 if tilt > 0 else -1)})
+	_finish_structure(40.0)
+
+
+func _finish_structure(target_row: float) -> void:
 	structs.sort_custom(func(a, b): return a.age < b.age)
 	# Put the target interval roughly mid-section today.
 	var up := 0.0
@@ -197,7 +212,7 @@ func _make_structure() -> void:
 				cnt += 1
 				break
 	if cnt > 0:
-		old_offset += rng.randf_range(37.0, 43.0) - sum / cnt
+		old_offset += target_row + rng.randf_range(-3.0, 3.0) - sum / cnt
 	if has_unconf:
 		# Erode at a level that cuts into the target interval at the highest crest.
 		var shallow := 1e9
@@ -229,7 +244,82 @@ func _place_oil_window() -> void:
 				cnt += 1
 				break
 	var avg := sum / cnt if cnt > 0 else 55.0
-	oil_window_row = clampi(int(avg + rng.randf_range(-6.0, 2.0)), 30, H - 6)
+	oil_window_row = clampi(int(avg + rng.randf_range(-6.0, 2.0)), 24, H - 6)
+	if style == "got":
+		gas_window_row = oil_window_row + rng.randi_range(7, 11)
+
+
+## Gulf of Thailand style: post-rift marine shales over a thick fluvial
+## section of stacked, discontinuous channel sands and coals, over lacustrine
+## synrift source shales.
+func _strat_got() -> void:
+	for i in 2:
+		old_layers.append({lith = SHALE, thick = rng.randf_range(3.0, 5.0), pinch_x = -1.0})
+		old_layers.append({lith = SAND, thick = rng.randf_range(1.2, 2.0), pinch_x = -1.0})
+	old_layers.append({lith = SHALE, thick = rng.randf_range(2.5, 4.0), pinch_x = -1.0})
+	target_top = 0.0
+	for l in old_layers:
+		target_top += l.thick
+	var units := 10 + mini(level, 4)
+	var wmax := 30.0 - level * 3.0
+	for i in units:
+		old_layers.append({lith = SHALE, thick = rng.randf_range(1.0, 2.2), pinch_x = -1.0})
+		if rng.randf() < 0.3:
+			old_layers.append({lith = COAL, thick = rng.randf_range(0.35, 0.6), pinch_x = -1.0})
+			old_layers.append({lith = SHALE, thick = rng.randf_range(0.6, 1.2), pinch_x = -1.0})
+		var lenses := []
+		for k in rng.randi_range(2, 4):
+			lenses.append([rng.randf_range(0.0, W), rng.randf_range(8.0, wmax)])
+		old_layers.append({lith = SAND, thick = rng.randf_range(1.0, 1.8), pinch_x = -1.0, lenses = lenses})
+	old_layers.append({lith = SHALE, thick = rng.randf_range(1.5, 2.5), pinch_x = -1.0})
+	old_layers.append({lith = SOURCE, thick = rng.randf_range(3.0, 5.0), pinch_x = -1.0})
+	old_layers.append({lith = SAND, thick = rng.randf_range(1.2, 2.0), pinch_x = -1.0})
+	old_layers.append({lith = SOURCE, thick = rng.randf_range(4.0, 7.0), pinch_x = -1.0})
+	old_layers.append({lith = BASE, thick = 999.0, pinch_x = -1.0})
+	young_layers.clear()
+	young_layers.append({lith = SHALE, thick = 99.0})
+
+
+## Closely spaced, mostly N-S normal faults from Oligocene-Early Miocene
+## rifting (horsts, grabens and tilted blocks), with late reactivation of a
+## few, a gentle late inversion fold, and late charge from a hot basin.
+func _structure_got() -> void:
+	block = {}
+	n_faults = 0
+	tilt = rng.randf_range(-0.03, 0.03)
+	age_charge = rng.randi_range(4, 10)
+	richness = 2.0 if level == 1 else rng.randf_range(0.6, 1.3) if level < 4 else rng.randf_range(0.45, 1.0)
+	var nf := clampi(3 + level, 4, 8)
+	var step := 104.0 / nf
+	var xs := []
+	var dirs := []
+	for i in nf:
+		xs.append(10.0 + step * (i + rng.randf_range(0.25, 0.75)))
+		var d := 1.0 if i % 2 == 0 else -1.0
+		if rng.randf() < 0.25:
+			d = -d
+		dirs.append(d)
+	var n_late := 0 if level < 3 else rng.randi_range(1, 2)
+	for i in nf:
+		var sl: float = dirs[i] * rng.randf_range(0.25, 0.42)
+		var late := i >= nf - n_late
+		var age := rng.randi_range(2, 6) if late else rng.randi_range(18, 32)
+		_add_fault(age, xs[i], sl, rng.randf_range(1.5, 6.0), 1e9, "")
+		structs[-1].rift = not late
+	# Converging neighbours: the smaller fault ends against the larger one.
+	var fl := structs.filter(func(t): return t.type == "fault")
+	for i in fl.size() - 1:
+		var a: Dictionary = fl[i]
+		var b: Dictionary = fl[i + 1]
+		if a.slope > 0.0 and b.slope < 0.0:
+			var zi: float = (b.x0 - a.x0) / (a.slope - b.slope)
+			if a.throw < b.throw:
+				a.zmax = zi
+			else:
+				b.zmax = zi
+	if level >= 2:
+		structs.append({type = "fold", age = rng.randi_range(8, 14), name = "A",
+			amp = rng.randf_range(2.0, 4.0), x = rng.randf_range(30.0, 90.0), w = rng.randf_range(20.0, 35.0)})
 
 
 func _add_fault(age: int, x0: float, slope: float, throw: float, zmax: float, pair: String) -> void:
@@ -298,8 +388,19 @@ func _old_lith(x: float, r: float) -> int:
 			t *= clampf((x - l.pinch_x) / 14.0, 0.0, 1.0)
 		acc += t
 		if r < acc:
+			if l.has("lenses"):
+				# Channel sand: fills the lower part of the bed, thinning to its edges.
+				return SAND if (acc - r) < t * _lens_frac(l.lenses, x) else SHALE
 			return l.lith
 	return BASE
+
+
+func _lens_frac(lenses: Array, x: float) -> float:
+	var f := 0.0
+	for ln in lenses:
+		var d: float = (x - ln[0]) / ln[1]
+		f = maxf(f, 1.0 - d * d)
+	return f
 
 
 func _young_lith(h: float) -> int:
@@ -454,7 +555,7 @@ func _find_pools() -> void:
 					stack.append(n)
 		pools.append({
 			cells = cells, crest = crest, spill = fill[i], late = false, formed_by = "",
-			oil_cells = 0, reached = false, found = false, kind = "",
+			oil_cells = 0, gas_cells = 0, reached = false, found = false, kind = "",
 		})
 
 
@@ -503,6 +604,7 @@ func _classify() -> void:
 		var fault := false
 		var trunc := false
 		var pinch := false
+		var channel := false
 		for c in p.cells:
 			for n in [c - 1, c + 1, c - W, c + W]:
 				if n < 0 or n >= W * H:
@@ -519,6 +621,8 @@ func _classify() -> void:
 					if r < acc:
 						if l.pinch_x >= 0.0 and absf(c % W - l.pinch_x) < 18.0:
 							pinch = true
+						if l.has("lenses"):
+							channel = true
 						break
 		if trunc:
 			p.kind = "Truncation trap"
@@ -527,7 +631,9 @@ func _classify() -> void:
 		elif fault and _in_block(p.crest, "graben"):
 			p.kind = "Graben trap"
 		elif fault:
-			p.kind = "Fault trap"
+			p.kind = "Fault-block trap" if style == "got" else "Fault trap"
+		elif channel:
+			p.kind = "Channel-sand trap"
 		elif pinch:
 			p.kind = "Pinch-out trap"
 		else:
@@ -554,9 +660,12 @@ func _in_block(c: int, kind: String) -> bool:
 	return absf(x - block.c) < block.hw + spread
 
 
-## Invasion percolation from the mature kitchen. Oil always takes the
-## shallowest reachable cell, so traps fill top-down and spill onward. The
-## charge is finite: it runs out, leaving traps further along the route dry.
+## Invasion percolation from the mature kitchen. Hydrocarbons always take
+## the shallowest reachable cell, so traps fill top-down and spill onward.
+## The charge is finite. Gas (from the deepest, hottest kitchen) is placed
+## first, so it fills the nearest traps and pushes later oil further along
+## the route (differential entrapment); oil can still sit as a rim below a
+## gas cap.
 func _migrate() -> void:
 	oil = PackedByteArray()
 	oil.resize(W * H)
@@ -565,59 +674,74 @@ func _migrate() -> void:
 	reach = PackedByteArray()
 	reach.resize(W * H)
 	var entries := []
-	var mature := 0
+	var mature_oil := 0
+	var mature_gas := 0
 	for x in W:
 		for z in range(1, H):
 			var i := z * W + x
-			if lith[i] == SOURCE and z >= oil_window_row:
-				mature += 1
+			if lith[i] == SOURCE:
+				if z >= gas_window_row:
+					mature_gas += 1
+				elif z >= oil_window_row:
+					mature_oil += 1
 			if lith[i] == SOURCE and lith[i - W] != SOURCE and z >= oil_window_row and lith[i - W] == SAND:
-				entries.append(i - W)
-	var seq := []
+				entries.append([i - W, GAS if z >= gas_window_row else OIL])
+	if style == "got":
+		entries.append_array(_fault_entries())
+	var runs := []            # each run's full route, continuation included
+	var run_at := {}          # cell -> [run, position]
+	var seq_gas := []
+	var seq_oil := []
 	for e in entries:
-		if reach[e] == 1:
-			continue
-		var queued := {e: true}
-		var buckets: Array = []
-		for k in H:
-			buckets.append([])
-		buckets[e / W].append(e)
-		var lv := 0
-		var steps := 0
-		while lv < H and steps < W * H:
-			if buckets[lv].is_empty():
-				lv += 1
-				continue
-			steps += 1
-			var c: int = buckets[lv].pop_back()
-			if reach[c] == 1:
-				break
-			reach[c] = 1
-			seq.append(c)
-			var x := c % W
-			var z := c / W
-			if z == 0 or x == 0 or x == W - 1:
-				break
-			for n in _nbrs(c, g):
-				if queued.has(n) or lith[n] != SAND:
-					continue
-				queued[n] = true
-				var nz: int = n / W
-				buckets[nz].append(n)
-				if nz < lv:
-					lv = nz
-	var budget := mature * richness * 0.3
-	for c in seq:
-		if budget <= 0.0:
-			break
-		path[c] = 1
-		var pid := pool_of[c]
-		if pid >= 0 and not pools[pid].late:
-			oil[c] = 1
-			pools[pid].oil_cells += 1
-			budget -= 1.0
+		var start: int = e[0]
+		var own := []
+		if run_at.has(start):
+			var hit: Array = run_at[start]
+			own = runs[hit[0]].slice(hit[1])
 		else:
-			budget -= 0.05
+			var queued := {start: true}
+			var buckets: Array = []
+			for k in H:
+				buckets.append([])
+			buckets[start / W].append(start)
+			var lv := 0
+			var steps := 0
+			while lv < H and steps < W * H:
+				if buckets[lv].is_empty():
+					lv += 1
+					continue
+				steps += 1
+				var c: int = buckets[lv].pop_back()
+				if run_at.has(c):
+					var hit: Array = run_at[c]
+					own.append_array(runs[hit[0]].slice(hit[1]))
+					break
+				own.append(c)
+				var x := c % W
+				var z := c / W
+				if z == 0 or x == 0 or x == W - 1:
+					break
+				for n in _nbrs(c, g):
+					if queued.has(n) or lith[n] != SAND:
+						continue
+					queued[n] = true
+					var nz: int = n / W
+					buckets[nz].append(n)
+					if nz < lv:
+						lv = nz
+			var ri := runs.size()
+			runs.append(own)
+			for k in own.size():
+				if not run_at.has(own[k]):
+					run_at[own[k]] = [ri, k]
+		for c in own:
+			reach[c] = 1
+		if e[1] == GAS:
+			seq_gas.append_array(own)
+		else:
+			seq_oil.append_array(own)
+	_fill(seq_gas, mature_gas * richness * 0.3, GAS)
+	_fill(seq_oil, mature_oil * richness * 0.3, OIL)
 	for p in pools:
 		p.charged = p.oil_cells > 0
 		for c in p.cells:
@@ -626,10 +750,69 @@ func _migrate() -> void:
 				break
 
 
-# ================================================================ queries
+## Gulf of Thailand: faults that cut mature source rock act as vertical
+## conduits while charge is active and feed every sand along them, deepest
+## first. Faults that moved after peak charge were not there to do it.
+func _fault_entries() -> Array:
+	var gm: PackedInt32Array = g.mask
+	var out := []
+	for st in structs:
+		if st.type != "fault" or st.age < age_charge:
+			continue
+		var bit: int = 1 << st.idx
+		var trace := []
+		var deepest_src := -1
+		for z in H:
+			for x in W - 1:
+				var i := z * W + x
+				if (gm[i] & bit) != (gm[i + 1] & bit):
+					trace.append(i)
+					for c in [i, i + 1]:
+						if lith[c] == SOURCE and z >= oil_window_row:
+							deepest_src = maxi(deepest_src, z)
+		if deepest_src < 0:
+			continue
+		var phase := GAS if deepest_src >= gas_window_row else OIL
+		var sands := []
+		for i in trace:
+			for c in [i, i + 1]:
+				if lith[c] == SAND and c / W < deepest_src:
+					sands.append(c)
+		sands.sort_custom(func(a, b): return a > b)  # deepest first
+		for c in sands:
+			out.append([c, phase])
+	return out
+
+
+func _fill(seq: Array, budget: float, fluid: int) -> void:
+	for c in seq:
+		if budget <= 0.0:
+			break
+		path[c] = 1
+		if oil[c] != NONE:
+			continue  # already full (gas got here first): pass through
+		var pid := pool_of[c]
+		if pid >= 0 and not pools[pid].late:
+			oil[c] = fluid
+			pools[pid].oil_cells += 1
+			if fluid == GAS:
+				pools[pid].gas_cells += 1
+			budget -= 1.0
+		else:
+			budget -= 0.05
+
 
 func pool_mmbbl(p: Dictionary) -> float:
 	return p.oil_cells * MMBBL_PER_CELL
+
+
+## "Oil", "Gas", or "Gas with an oil rim".
+func fluid_text(p: Dictionary) -> String:
+	if p.gas_cells == 0:
+		return "Oil"
+	if p.gas_cells >= p.oil_cells:
+		return "Gas"
+	return "Gas with an oil rim"
 
 
 func total_oil_cells() -> int:
@@ -656,6 +839,12 @@ func puzzle_score() -> float:
 
 
 func source_quality() -> String:
+	if style == "got":
+		if richness >= 1.2:
+			return "rich lacustrine shale (TOC ~4%, Type I)"
+		if richness >= 0.7:
+			return "fair lacustrine shale (TOC ~2%, Type I/II)"
+		return "lean lacustrine shale (TOC ~1%)"
 	if richness >= 1.2:
 		return "rich (TOC ~5%, Type II)"
 	if richness >= 0.7:
@@ -671,12 +860,22 @@ func events() -> Array:
 			"fold":
 				out.append({age = s.age, text = "%s %s" % ["Anticline" if s.amp > 0 else "Syncline", s.name], kind = "fold"})
 			"fault":
+				if s.get("rift", false):
+					continue
 				if s.pair == "":
 					out.append({age = s.age, text = "Fault %s" % s.name, kind = "fault"})
 				elif not out.any(func(e): return e.text == s.pair):
 					out.append({age = s.age, text = s.pair, kind = "fault"})
 			"unconf":
 				out.append({age = s.age, text = "Erosion", kind = "unconf"})
+	var rift := structs.filter(func(t): return t.get("rift", false))
+	if not rift.is_empty():
+		var a0 := 0
+		var a1 := 999
+		for t in rift:
+			a0 = maxi(a0, t.age)
+			a1 = mini(a1, t.age)
+		out.append({age = a0, age2 = a1, text = "Rifting, %d faults," % rift.size(), kind = "fault"})
 	out.append({age = age_charge, text = "Peak charge", kind = "charge"})
 	out.sort_custom(func(a, b): return a.age > b.age)
 	return out
@@ -716,7 +915,7 @@ func drill(x: int) -> Dictionary:
 			continue
 		sands_hit += 1
 		var pid := pool_of[i]
-		if oil[i] == 1:
+		if oil[i] != NONE:
 			if not found.has(pid):
 				found.append(pid)
 			continue
@@ -729,18 +928,20 @@ func drill(x: int) -> Dictionary:
 			var by: String = p.formed_by if p.formed_by != "" else "a later movement"
 			reasons.append({prio = 5, text = "%s at %s m formed too late: closure completed with %s, after peak charge at %d Ma." % [p.kind, depth, by, age_charge]})
 		elif p.oil_cells > 0:
-			reasons.append({prio = 4, text = "Below the oil-water contact: the %s at %s m is underfilled. The charge ran out before filling it to spill." % [p.kind.to_lower(), depth]})
+			reasons.append({prio = 4, text = "Below the hydrocarbon-water contact: the %s at %s m is underfilled. The charge ran out before filling it to spill." % [p.kind.to_lower(), depth]})
 		elif p.reached:
 			reasons.append({prio = 3, text = "%s at %s m is on the migration route but empty: traps nearer the kitchen took all the charge." % [p.kind, depth]})
 		else:
 			reasons.append({prio = 2, text = "%s at %s m is closed but empty: no migration route from the kitchen reaches it." % [p.kind, depth]})
 	var new_mmbbl := 0.0
+	var new_gas := 0.0
 	var new_pools := []
 	for pid in found:
 		var p: Dictionary = pools[pid]
 		if not p.found:
 			p.found = true
 			new_mmbbl += pool_mmbbl(p)
+			new_gas += p.gas_cells * MMBBL_PER_CELL
 			new_pools.append(p)
 	var reason := "No reservoir sand encountered."
 	if sands_hit > 0 and not reasons.is_empty():
@@ -749,7 +950,7 @@ func drill(x: int) -> Dictionary:
 	return {
 		discovery = not found.is_empty(),
 		repeat = not found.is_empty() and new_pools.is_empty(),
-		mmbbl = new_mmbbl, pools = new_pools, reason = reason,
+		mmbbl = new_mmbbl, gas = new_gas, pools = new_pools, reason = reason,
 	}
 
 

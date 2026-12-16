@@ -28,6 +28,18 @@ Difficulty rises with the prospect number (1 to 5).
    scaled by source quality), migrated by invasion percolation. Traps nearest
    the kitchen fill first; later ones are underfilled or empty.
 
+## Regions
+Chosen when a company starts.
+- **Rift & fold belt**: the classic basin above. Oil only. Wells $12M.
+- **Gulf of Thailand**: hot, densely faulted rift. 4-8 closely spaced normal
+  faults (Oligocene-Early Miocene rifting, a few reactivated late), stacked
+  thin fluvial channel sands that pinch out sideways, coals (bright on seismic,
+  like gas sands), lacustrine synrift source, shallow oil window with a gas
+  window below it, late charge. Faults that cut mature source feed the sands
+  along them, deepest first. Gas is placed before oil, so gas takes the nearest
+  traps and pushes oil onward (differential entrapment). Wells $7M; many small,
+  stacked discoveries.
+
 ## Web build
 `GODOT=/path/to/godot tools/build_web.sh` exports to `../build/web`, splits the
 engine binary in two and embeds the .pck as JS so the page can be hosted as an
