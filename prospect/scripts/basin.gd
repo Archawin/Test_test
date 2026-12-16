@@ -16,6 +16,8 @@ enum { SHALE, SAND, SOURCE, LIME, BASE }
 
 const LITH_NAME := ["Shale", "Sandstone", "Source rock", "Limestone", "Basement"]
 
+static var force_block := ""   # debug: "horst" or "graben"
+
 var rng := RandomNumberGenerator.new()
 var seed_value := 0
 var level := 1
@@ -47,6 +49,7 @@ var path := PackedByteArray()        # oil actually moved through
 var reach := PackedByteArray()       # where oil would go with unlimited charge
 var offset_well_x := 0
 var n_faults := 0
+var block: Dictionary = {}       # horst or graben, if any
 
 
 func generate(s: int, lvl := 1) -> void:
@@ -142,15 +145,39 @@ func _make_structure() -> void:
 		var age := _age(age_unconf + 3, 66, used_ages) if older else _age(4, 60 if not unconf else age_unconf - 2, used_ages)
 		structs.append({type = "fold", age = age, name = fold_names[i], amp = amp, x = xs[i],
 			w = rng.randf_range(12.0, 24.0)})
-	# Faults (normal; either dip direction).
-	n_faults = n_flt
-	var fxs := _spread(n_flt, 25.0, 95.0)
-	for i in n_flt:
+	# Faults (normal; either dip direction). From difficulty 2 a conjugate pair
+	# may form a horst (block between faults dipping away from it stays high)
+	# or a graben (block between faults dipping toward it drops).
+	n_faults = 0
+	block = {}
+	var singles := n_flt
+	var block_chance := 0.0 if level == 1 else (0.5 if level < 4 else 0.65)
+	if force_block != "":
+		block_chance = 1.0
+	if rng.randf() < block_chance:
+		var c := rng.randf_range(38.0, 82.0)
+		var hw := rng.randf_range(9.0, 17.0)
+		var sl := rng.randf_range(0.2, 0.35)
+		var horst := rng.randf() < 0.5 if force_block == "" else force_block == "horst"
+		var older := unconf and rng.randf() < 0.35
+		var age := _age(age_unconf + 3, 66, used_ages) if older else _age(3, 60 if not unconf else age_unconf - 2, used_ages)
+		var kind := "horst" if horst else "graben"
+		var label := "%s F%d–F%d" % ["Horst" if horst else "Graben", n_faults + 1, n_faults + 2]
+		if horst:
+			_add_fault(age, c - hw, -sl, rng.randf_range(3.0, 8.0), 1e9, label)
+			_add_fault(age, c + hw, sl, rng.randf_range(3.0, 8.0), 1e9, label)
+		else:
+			# The antithetic fault ends against the master fault at depth.
+			_add_fault(age, c - hw, sl, rng.randf_range(4.0, 9.0), 1e9, label)
+			_add_fault(age, c + hw, -sl, rng.randf_range(3.0, 7.0), hw / sl, label)
+		block = {kind = kind, c = c, hw = hw, slope = sl, label = label}
+		singles = maxi(0, n_flt - 1)
+	var fxs := _spread(singles, 22.0, 98.0)
+	for i in singles:
 		var older := unconf and rng.randf() < 0.35
 		var age := _age(age_unconf + 3, 66, used_ages) if older else _age(3, 60 if not unconf else age_unconf - 2, used_ages)
 		var dir := 1.0 if rng.randf() < 0.6 else -1.0
-		structs.append({type = "fault", age = age, name = "F%d" % (i + 1), idx = i,
-			x0 = fxs[i], slope = dir * rng.randf_range(0.25, 0.5), throw = rng.randf_range(2.0, 9.0)})
+		_add_fault(age, fxs[i], dir * rng.randf_range(0.25, 0.5), rng.randf_range(2.0, 9.0), 1e9, "")
 	if unconf:
 		structs.append({type = "unconf", age = age_unconf, name = "U"})
 		structs.append({type = "otilt", age = age_unconf + 1, tilt = rng.randf_range(0.06, 0.16) * (1 if tilt > 0 else -1)})
@@ -207,6 +234,12 @@ func _place_oil_window() -> void:
 	oil_window_row = clampi(int(avg + rng.randf_range(-6.0, 2.0)), 30, H - 6)
 
 
+func _add_fault(age: int, x0: float, slope: float, throw: float, zmax: float, pair: String) -> void:
+	structs.append({type = "fault", age = age, name = "F%d" % (n_faults + 1), idx = n_faults,
+		x0 = x0, slope = slope, throw = throw, zmax = zmax, pair = pair})
+	n_faults += 1
+
+
 func _age(lo: int, hi: int, used: Array) -> int:
 	lo = clampi(lo, 2, 66)
 	hi = clampi(hi, lo, 66)
@@ -244,7 +277,7 @@ func _restore(x: float, z: float, T := 0.0, below_unconf_only := false) -> Array
 		match s.type:
 			"fault":
 				var xf: float = s.x0 + zz * s.slope
-				if (x - xf) * signf(s.slope) > 0.0:
+				if zz <= s.zmax and (x - xf) * signf(s.slope) > 0.0:
 					zz -= s.throw
 					mask |= 1 << s.idx
 			"fold":
@@ -437,7 +470,7 @@ func _to_config(x: float, z: float, T: float) -> float:
 		match s.type:
 			"fault":
 				var xf: float = s.x0 + zz * s.slope
-				if (x - xf) * signf(s.slope) > 0.0:
+				if zz <= s.zmax and (x - xf) * signf(s.slope) > 0.0:
 					zz -= s.throw
 			"fold":
 				zz += s.amp * exp(-pow((x - s.x) / s.w, 2.0))
@@ -491,6 +524,10 @@ func _classify() -> void:
 						break
 		if trunc:
 			p.kind = "Truncation trap"
+		elif fault and _in_block(p.crest, "horst"):
+			p.kind = "Horst trap"
+		elif fault and _in_block(p.crest, "graben"):
+			p.kind = "Graben trap"
 		elif fault:
 			p.kind = "Fault trap"
 		elif pinch:
@@ -508,6 +545,15 @@ func _classify() -> void:
 				if _exists_in(p, gt, _flood(gt), t):
 					p.formed_by = "%s %s at %d Ma" % ["fault" if s.type == "fault" else ("syncline" if s.amp < 0 else "anticline"), s.name, s.age]
 					break
+
+
+func _in_block(c: int, kind: String) -> bool:
+	if block.is_empty() or block.kind != kind:
+		return false
+	var x := c % W + 0.5
+	var z := c / W + 0.5 - tilt * x
+	var spread: float = z * block.slope * (1.0 if kind == "horst" else -1.0)
+	return absf(x - block.c) < block.hw + spread
 
 
 ## Invasion percolation from the mature kitchen. Oil always takes the
@@ -649,7 +695,10 @@ func events() -> Array:
 			"fold":
 				out.append({age = s.age, text = "%s %s" % ["Anticline" if s.amp > 0 else "Syncline", s.name], kind = "fold"})
 			"fault":
-				out.append({age = s.age, text = "Fault %s" % s.name, kind = "fault"})
+				if s.pair == "":
+					out.append({age = s.age, text = "Fault %s" % s.name, kind = "fault"})
+				elif not out.any(func(e): return e.text == s.pair):
+					out.append({age = s.age, text = s.pair, kind = "fault"})
 			"unconf":
 				out.append({age = s.age, text = "Erosion", kind = "unconf"})
 	out.append({age = age_charge, text = "Peak charge", kind = "charge"})
@@ -675,6 +724,8 @@ func tags() -> Array:
 					break
 		elif s.type == "fold":
 			out.append({text = s.name, x = s.x, z = 0, kind = "fold"})
+	if not block.is_empty():
+		out.append({text = "Horst" if block.kind == "horst" else "Graben", x = block.c, z = 0, kind = "block"})
 	return out
 
 

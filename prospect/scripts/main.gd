@@ -60,6 +60,8 @@ func _ready() -> void:
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--shots="):
 			_shot_dir = a.substr(8)
+		if a.begins_with("--block="):
+			Basin.force_block = a.substr(8)
 		if a.begins_with("--prospect="):
 			_start_at = int(a.substr(11))
 	run_seed = 1000 if _shot_dir != "" else int(Time.get_unix_time_from_system()) % 100000

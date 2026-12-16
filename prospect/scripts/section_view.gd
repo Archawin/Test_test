@@ -263,7 +263,7 @@ func _draw_tags(r: Rect2) -> void:
 		var x := col_to_x(t.x - 0.5)
 		var y := maxf(row_to_y(t.z), r.position.y) + 4.0
 		var fault: bool = t.kind == "fault"
-		var bg := Color("2b2f33") if fault else Color("8a6d1f")
+		var bg := Color("2b2f33") if fault else (Color("4b3d7a") if t.kind == "block" else Color("8a6d1f"))
 		var f: Font = font_bold if font_bold else ThemeDB.fallback_font
 		var w := f.get_string_size(t.text, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
 		var box := Rect2(x - w * 0.5 - 5, y, w + 10, 18)

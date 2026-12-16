@@ -15,7 +15,8 @@ Difficulty rises with the prospect number (1 to 5).
    out), a carrier sand on a source rock, basement; above a possible
    unconformity, a younger package whose basal bed is a seal or a thief sand.
 2. History: 1-3 folds (anticlines, sometimes a syncline), 1-3 normal faults
-   dipping either way, optional erosion with an older tilt (angular
+   dipping either way (from difficulty 2, often a conjugate pair forming a
+   horst or a graben whose antithetic fault ends against the master), optional erosion with an older tilt (angular
    unconformity), regional tilt. Each event has its own age.
 3. Fault seal: sand-on-sand contacts across a fault leak unless the shale gouge
    ratio (shale share of the strata that slid past) exceeds 0.55.
