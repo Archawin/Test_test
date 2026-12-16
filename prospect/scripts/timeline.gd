@@ -1,8 +1,11 @@
 extends Control
-## Basin history strip: when the fold grew, when the fault moved, and when the
-## source rock expelled most of its oil. Old on the left, today on the right.
+## Basin history strip: folds, faults, erosion and peak charge on one time
+## axis. Old on the left, today on the right.
 
 const MAX_MA := 70.0
+const AXIS_Y := 40.0
+const LANE_H := 19.0
+const COLORS := {fold = Color("e7c46b"), fault = Color("ff8a65"), unconf = Color("b9a6ff"), charge = Color("2fbf5b")}
 
 var basin: Basin
 var font: Font
@@ -10,7 +13,7 @@ var font_bold: Font
 
 
 func _ready() -> void:
-	custom_minimum_size = Vector2(0, 98)
+	custom_minimum_size = Vector2(0, AXIS_Y + 14.0 + 3 * LANE_H)
 
 
 func set_basin(b: Basin) -> void:
@@ -19,37 +22,80 @@ func set_basin(b: Basin) -> void:
 
 
 func _x(ma: float) -> float:
-	return 16.0 + (1.0 - ma / MAX_MA) * (size.x - 32.0)
+	return 14.0 + (1.0 - ma / MAX_MA) * (size.x - 28.0)
+
+
+func _f(bold: bool) -> Font:
+	var f: Font = font_bold if bold else font
+	return f if f else ThemeDB.fallback_font
+
+
+## Greedy lanes below the axis so labels never overlap.
+func _layout() -> Array:
+	var lanes: Array = []   # each: array of [x0, x1]
+	var placed := []
+	if basin == null:
+		return lanes
+	for e in basin.events():
+		if e.kind == "charge":
+			continue
+		var text := "%s %d Ma" % [e.text, e.age]
+		var w := _f(true).get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, 13).x
+		var x := clampf(_x(e.age) - w * 0.5, 2.0, maxf(size.x - w - 2.0, 2.0))
+		var lane := 0
+		while true:
+			if lane >= lanes.size():
+				lanes.append([])
+			var ok := true
+			for span in lanes[lane]:
+				if x < span[1] + 8.0 and x + w > span[0] - 8.0:
+					ok = false
+					break
+			if ok:
+				break
+			lane += 1
+		lanes[lane].append([x, x + w])
+		placed.append({e = e, text = text, x = x, lane = lane})
+	return _pack(lanes, placed)
+
+
+func _pack(lanes: Array, placed: Array) -> Array:
+	var out := []
+	for i in lanes.size():
+		out.append([])
+	for p in placed:
+		out[p.lane].append(p)
+	return out
 
 
 func _draw() -> void:
 	if basin == null:
 		return
-	var y := 46.0
-	draw_line(Vector2(_x(MAX_MA), y), Vector2(_x(0), y), Color("6f8b88"), 3.0)
+	var y := AXIS_Y
+	var axis_c := Color("6f8b88")
+	draw_line(Vector2(_x(MAX_MA), y), Vector2(_x(0), y), axis_c, 3.0)
 	for ma in [60, 40, 20, 0]:
 		var x := _x(ma)
-		draw_line(Vector2(x, y - 5), Vector2(x, y + 5), Color("6f8b88"), 2.0)
-		_text(Vector2(x, y - 10), "Today" if ma == 0 else "%d Ma" % ma, Color("9fb5b1"), 12, false)
+		draw_line(Vector2(x, y - 5), Vector2(x, y + 5), axis_c, 2.0)
+		var t := "Today" if ma == 0 else "%d Ma" % ma
+		var w := _f(false).get_string_size(t, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
+		draw_string(_f(false), Vector2(clampf(x - w * 0.5, 2.0, size.x - w - 2.0), y - 10), t, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("9fb5b1"))
+	# Peak charge above the axis.
 	var cx := _x(basin.age_charge)
 	draw_rect(Rect2(cx - 10, y - 9, 20, 18), Color(0.18, 0.75, 0.36, 0.35))
-	_marker(basin.age_charge, y, 18.0, Color("2fbf5b"), "Peak oil charge %d Ma" % basin.age_charge)
-	_marker(basin.age_fold, y, 70.0, Color("e7c46b"), "Fold grew %d Ma" % basin.age_fold)
-	_marker(basin.age_fault, y, 92.0, Color("ff8a65"), "Fault moved %d Ma" % basin.age_fault)
-
-
-func _marker(ma: float, y: float, ty: float, c: Color, text: String) -> void:
-	var x := _x(ma)
-	draw_line(Vector2(x, y), Vector2(x, ty - 12.0 if ty > y else ty + 4.0), Color(c, 0.6), 1.5)
-	draw_circle(Vector2(x, y), 7.0, c)
-	draw_circle(Vector2(x, y), 3.0, Color("10292b"))
-	_text(Vector2(x, ty), text, c, 13, true)
-
-
-func _text(pos: Vector2, s: String, c: Color, sz: int, bold: bool) -> void:
-	var f: Font = font_bold if bold else font
-	if f == null:
-		f = ThemeDB.fallback_font
-	var w := f.get_string_size(s, HORIZONTAL_ALIGNMENT_LEFT, -1, sz).x
-	var x := clampf(pos.x - w * 0.5, 2.0, size.x - w - 2.0)
-	draw_string(f, Vector2(x, pos.y), s, HORIZONTAL_ALIGNMENT_LEFT, -1, sz, c)
+	var ct := "Peak oil charge %d Ma" % basin.age_charge
+	var cw := _f(true).get_string_size(ct, HORIZONTAL_ALIGNMENT_LEFT, -1, 13).x
+	draw_string(_f(true), Vector2(clampf(cx - cw * 0.5, 2.0, size.x - cw - 2.0), 12), ct, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, COLORS.charge)
+	draw_circle(Vector2(cx, y), 7.0, COLORS.charge)
+	draw_circle(Vector2(cx, y), 3.0, Color("10292b"))
+	# Everything else below, one lane per row.
+	var lanes := _layout()
+	for lane in lanes.size():
+		for p in lanes[lane]:
+			var c: Color = COLORS[p.e.kind]
+			var ex := _x(p.e.age)
+			var ty := y + 14.0 + (lane + 1) * LANE_H - 4.0
+			draw_line(Vector2(ex, y), Vector2(ex, ty - 13.0), Color(c, 0.5), 1.5)
+			draw_circle(Vector2(ex, y), 6.0, c)
+			draw_circle(Vector2(ex, y), 2.5, Color("10292b"))
+			draw_string(_f(true), Vector2(p.x, ty), p.text, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, c)

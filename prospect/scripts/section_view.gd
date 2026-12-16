@@ -78,7 +78,7 @@ func row_to_y(row: float) -> float:
 
 func _impedance(l: int, oily: bool) -> float:
 	match l:
-		Basin.SAND: return 6.75 if oily else 7.3
+		Basin.SAND: return 7.12 if oily else 7.3
 		Basin.SOURCE: return 5.3
 		Basin.LIME: return 9.6
 		Basin.BASE: return 11.5
@@ -158,7 +158,7 @@ func _make_geology() -> Image:
 				var pid := basin.pool_of[cell]
 				if basin.oil[cell] == 1:
 					c = C_OIL
-				elif pid >= 0 and basin.pools[pid].late:
+				elif pid >= 0 and basin.pools[pid].late and basin.pools[pid].reached:
 					c = c.lerp(C_LATE, 0.55)
 				elif basin.path[cell] == 1:
 					c = c.lerp(C_PATH, 0.6)
@@ -239,6 +239,7 @@ func _draw() -> void:
 	draw_rect(r, Color(0, 0, 0, 0.35), false, 1.0)
 	_draw_axis(r)
 	_draw_oil_window(r)
+	_draw_tags(r)
 	# Offset well (pre-existing).
 	_draw_well(basin.offset_well_x, 1.0, Color("6d7b80"), "Offset W-1", true)
 	for wl in wells:
@@ -257,6 +258,19 @@ func _draw() -> void:
 		_draw_pool_labels()
 
 
+func _draw_tags(r: Rect2) -> void:
+	for t in basin.tags():
+		var x := col_to_x(t.x - 0.5)
+		var y := maxf(row_to_y(t.z), r.position.y) + 4.0
+		var fault: bool = t.kind == "fault"
+		var bg := Color("2b2f33") if fault else Color("8a6d1f")
+		var f: Font = font_bold if font_bold else ThemeDB.fallback_font
+		var w := f.get_string_size(t.text, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
+		var box := Rect2(x - w * 0.5 - 5, y, w + 10, 18)
+		draw_rect(box, Color(bg, 0.85))
+		draw_string(f, Vector2(box.position.x + 5, box.position.y + 14), t.text, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color.WHITE)
+
+
 func _draw_axis(r: Rect2) -> void:
 	var km := 0
 	while km * 1000.0 <= Basin.H * Basin.DZ:
@@ -273,7 +287,7 @@ func _draw_oil_window(r: Rect2) -> void:
 	while x < r.end.x:
 		draw_line(Vector2(x, y), Vector2(minf(x + 8, r.end.x), y), Color(0.12, 0.6, 0.3, 0.9), 2.0)
 		x += 14
-	_label(Vector2(r.end.x - 40, y - 5), "Oil window", Color("1e7d3e") if not show_geology else Color("d6f5de"), 12, true)
+	_label(Vector2(r.position.x + 40, y - 5), "Oil window", Color("1e7d3e") if not show_geology else Color("d6f5de"), 12, true)
 
 
 func _draw_rig(x: float, c: Color) -> void:
@@ -312,22 +326,50 @@ func _draw_well(col: int, progress: float, c: Color, text: String, rig: bool) ->
 
 
 func _draw_pool_labels() -> void:
-	for p in basin.pools:
+	var boxes: Array = []
+	var order := basin.pools.duplicate()
+	order.sort_custom(func(a, b): return a.oil_cells > b.oil_cells)
+	for p in order:
 		if p.cells.size() < 6:
 			continue
 		var crest: int = p.crest
 		var pos := Vector2(col_to_x(crest % Basin.W), row_to_y(crest / Basin.W) - 6)
 		var txt := ""
-		var c := Color.WHITE
+		var fg := Color.WHITE
+		var bg := Color.BLACK
 		if p.charged:
-			txt = "%s · %d MMbbl" % [p.kind, int(basin.pool_mmbbl(p))]
-			c = Color("eafff0")
-		elif p.late:
+			var full: bool = p.oil_cells >= p.cells.size()
+			txt = "%d MMbbl%s" % [int(basin.pool_mmbbl(p)), "" if full else " · underfilled"]
+			fg = Color("eafff0")
+			bg = C_OIL.darkened(0.45)
+		elif p.late and p.reached:
 			txt = "Too late"
-			c = Color("ffe1da")
+			fg = Color("ffe1da")
+			bg = C_LATE.darkened(0.35)
+		elif p.reached and p.cells.size() >= 8:
+			txt = "Charge ran out"
+			fg = Color("e8f0ff")
+			bg = Color("3a5a8a")
 		else:
 			continue
-		_label_box(pos, txt, c, C_OIL.darkened(0.45) if p.charged else C_LATE.darkened(0.35))
+		var f: Font = font_bold if font_bold else ThemeDB.fallback_font
+		var w := f.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
+		var r := section_rect()
+		var box := Rect2(clampf(pos.x - w * 0.5 - 6, r.position.x + 2, r.end.x - w - 14), pos.y - 18, w + 12, 20)
+		var moved := true
+		var guard := 0
+		while moved and guard < 8:
+			moved = false
+			guard += 1
+			for o in boxes:
+				if box.grow(2).intersects(o):
+					box.position.y = o.end.y + 3
+					moved = true
+		if box.end.y > r.end.y:
+			continue
+		boxes.append(box)
+		draw_rect(box, Color(bg, 0.92))
+		draw_string(f, Vector2(box.position.x + 6, box.position.y + 15), txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, fg)
 
 
 func _label(pos: Vector2, text: String, c: Color, sz: int, bold: bool) -> void:

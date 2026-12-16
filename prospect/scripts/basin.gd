@@ -1,14 +1,16 @@
 class_name Basin
 extends RefCounted
-## One generated prospect: a 2D cross-section built from a simple geologic
-## history (deposition -> folding -> faulting -> charge), plus the oil
-## migration result computed with invasion percolation (fill-and-spill).
+## One generated prospect: a 2D cross-section built from a geologic history
+## (deposition, folds, faults, an optional unconformity, regional tilt), then
+## oil charge from a mature kitchen with a finite volume, migrated by invasion
+## percolation (fill-and-spill). Difficulty rises with `level`.
 
 const W := 120          # columns
 const H := 80           # rows
 const DX := 100.0       # metres per column
 const DZ := 50.0        # metres per row
 const MMBBL_PER_CELL := 1.0
+const SEAL_SGR := 0.55  # fault seals where the shale gouge ratio exceeds this
 
 enum { SHALE, SAND, SOURCE, LIME, BASE }
 
@@ -16,159 +18,355 @@ const LITH_NAME := ["Shale", "Sandstone", "Source rock", "Limestone", "Basement"
 
 var rng := RandomNumberGenerator.new()
 var seed_value := 0
+var level := 1
 
-# Stratigraphy (restored state). Each: {lith, thick (rows), pinch_x (or -1)}
-var layers: Array = []
-# Structure
-var tilt := 0.0          # rows of extra depth per column (regional dip)
-var base_offset := 0.0
-var fold_amp := 0.0      # rows of uplift at crest
-var fold_x := 0.0
-var fold_w := 0.0
-var fault_x0 := 0.0      # fault column at surface
-var fault_slope := 0.0   # columns per row (fault dips to the right)
-var fault_throw := 0.0   # rows, hanging wall (right) moved down
-# History (Ma; bigger = older)
-var age_fold := 0
-var age_fault := 0
+# Stratigraphy
+var old_layers: Array = []     # top down: {lith, thick, pinch_x}
+var young_layers: Array = []   # bottom up, above the unconformity: {lith, thick}
+var old_offset := 0.0
+var target_top := 0.0          # restored depth of the regional seal base
+# Structure: youngest first. {type, age, name, idx, ...}
+var structs: Array = []
+var tilt := 0.0                # regional tilt, youngest, always present
+var has_unconf := false
+var unconf_level := 0.0
+var age_unconf := 0
+# Charge
 var age_charge := 0
+var richness := 1.0
 var oil_window_row := 0
 
 # Present-day results
+var g: Dictionary = {}               # present grid (lith, mask, bh, bv, ...)
 var lith := PackedByteArray()
-var fill := PackedInt32Array()     # spill level per permeable cell
-var pool_of := PackedInt32Array()  # pool index or -1
+var fill := PackedInt32Array()
+var pool_of := PackedInt32Array()
 var pools: Array = []
-var oil := PackedByteArray()       # 1 = oil-filled cell
-var path := PackedByteArray()      # 1 = oil migrated through
+var oil := PackedByteArray()
+var path := PackedByteArray()        # oil actually moved through
+var reach := PackedByteArray()       # where oil would go with unlimited charge
 var offset_well_x := 0
+var n_faults := 0
 
 
-func generate(s: int) -> void:
+func generate(s: int, lvl := 1) -> void:
 	seed_value = s
+	level = lvl
 	rng.seed = s
 	_make_stratigraphy()
 	_make_structure()
-	_make_history()
-	lith = _build_lith(true, true)
-	var fl := _flood(lith)
-	fill = fl
+	_place_oil_window()
+	g = _grid(0.0)
+	lith = g.lith
+	fill = _flood(g)
 	_find_pools()
-	_classify_timing()
+	_classify()
 	_migrate()
 	_pick_offset_well()
 
 
-# ---------------------------------------------------------------- geology
+# ================================================================ geology
 
 func _make_stratigraphy() -> void:
-	layers.clear()
-	# Overburden: alternating shales and leaky sands that reach the surface.
+	old_layers.clear()
 	for i in rng.randi_range(3, 4):
-		layers.append({lith = SHALE, thick = rng.randf_range(3.0, 5.0), pinch_x = -1.0})
-		layers.append({lith = SAND, thick = rng.randf_range(1.5, 2.5), pinch_x = -1.0})
-	# Regional seal with a limestone marker.
-	layers.append({lith = SHALE, thick = rng.randf_range(4.0, 6.0), pinch_x = -1.0})
-	layers.append({lith = LIME, thick = rng.randf_range(1.2, 2.0), pinch_x = -1.0})
-	# Target interval: reservoirs separated by shales.
+		old_layers.append({lith = SHALE, thick = rng.randf_range(3.0, 5.0), pinch_x = -1.0})
+		old_layers.append({lith = SAND, thick = rng.randf_range(1.5, 2.5), pinch_x = -1.0})
+	old_layers.append({lith = SHALE, thick = rng.randf_range(3.0, 6.0), pinch_x = -1.0})
+	old_layers.append({lith = LIME, thick = rng.randf_range(1.2, 2.0), pinch_x = -1.0})
+	target_top = 0.0
+	for l in old_layers:
+		target_top += l.thick
 	var n_res := rng.randi_range(2, 3)
-	var pinch_i := rng.randi_range(0, n_res - 1) if rng.randf() < 0.55 else -1
+	var pinch_i := rng.randi_range(0, n_res - 1) if rng.randf() < 0.5 else -1
 	for i in n_res:
-		layers.append({lith = SHALE, thick = rng.randf_range(2.0, 4.0), pinch_x = -1.0})
-		var px := rng.randf_range(25.0, 70.0) if i == pinch_i else -1.0
-		layers.append({lith = SAND, thick = rng.randf_range(2.2, 3.6), pinch_x = px})
-	# Carrier sand directly on the source rock.
-	layers.append({lith = SHALE, thick = rng.randf_range(2.0, 3.5), pinch_x = -1.0})
-	layers.append({lith = SAND, thick = rng.randf_range(2.0, 3.0), pinch_x = -1.0})
-	layers.append({lith = SOURCE, thick = rng.randf_range(4.0, 6.0), pinch_x = -1.0})
-	layers.append({lith = LIME, thick = rng.randf_range(2.0, 3.0), pinch_x = -1.0})
-	layers.append({lith = SHALE, thick = rng.randf_range(4.0, 8.0), pinch_x = -1.0})
-	layers.append({lith = BASE, thick = 999.0, pinch_x = -1.0})
+		# Thin, sandy shales make faults leak; thick ones make them seal.
+		old_layers.append({lith = SHALE, thick = rng.randf_range(1.2, 4.5), pinch_x = -1.0})
+		var px := rng.randf_range(25.0, 90.0) if i == pinch_i else -1.0
+		old_layers.append({lith = SAND, thick = rng.randf_range(2.0, 4.0), pinch_x = px})
+	old_layers.append({lith = SHALE, thick = rng.randf_range(1.5, 3.5), pinch_x = -1.0})
+	old_layers.append({lith = SAND, thick = rng.randf_range(2.0, 3.0), pinch_x = -1.0})
+	old_layers.append({lith = SOURCE, thick = rng.randf_range(4.0, 6.0), pinch_x = -1.0})
+	old_layers.append({lith = LIME, thick = rng.randf_range(2.0, 3.0), pinch_x = -1.0})
+	old_layers.append({lith = SHALE, thick = rng.randf_range(4.0, 8.0), pinch_x = -1.0})
+	old_layers.append({lith = BASE, thick = 999.0, pinch_x = -1.0})
+	# Package above a possible unconformity, bottom up. Its basal bed decides
+	# whether truncated reservoirs are sealed or drained.
+	young_layers.clear()
+	if rng.randf() < 0.4:
+		young_layers.append({lith = SAND, thick = rng.randf_range(1.5, 2.5)})
+		young_layers.append({lith = SHALE, thick = rng.randf_range(3.0, 5.0)})
+	else:
+		young_layers.append({lith = SHALE, thick = rng.randf_range(3.0, 6.0)})
+	for i in 8:
+		young_layers.append({lith = SAND, thick = rng.randf_range(1.5, 2.5)})
+		young_layers.append({lith = SHALE, thick = rng.randf_range(3.0, 5.0)})
 
 
 func _make_structure() -> void:
-	tilt = rng.randf_range(0.06, 0.16)
-	fold_amp = rng.randf_range(7.0, 14.0)
-	fold_x = rng.randf_range(30.0, 90.0)
-	fold_w = rng.randf_range(14.0, 26.0)
-	fault_x0 = rng.randf_range(35.0, 85.0)
-	fault_slope = rng.randf_range(0.25, 0.5)
-	fault_throw = rng.randf_range(2.5, 9.0)
-	# Put the target interval roughly mid-section.
-	var target_top := 0.0
-	for i in layers.size():
-		if layers[i].lith == LIME:
+	structs.clear()
+	var n_folds := 1
+	var n_flt := 1
+	var unconf := false
+	var syncline := false
+	match level:
+		1:
+			pass
+		2:
+			n_folds = rng.randi_range(1, 2)
+			n_flt = 2
+		3:
+			n_folds = 2
+			n_flt = 2
+			unconf = rng.randf() < 0.5
+		_:
+			n_folds = rng.randi_range(2, 3)
+			n_flt = rng.randi_range(2, 3)
+			unconf = rng.randf() < 0.6
+			syncline = rng.randf() < 0.5
+	age_charge = rng.randi_range(14, 34)
+	richness = 2.0 if level == 1 else rng.randf_range(0.45, 1.3) if level < 4 else rng.randf_range(0.3, 1.0)
+	tilt = rng.randf_range(0.04, 0.12) * (1 if rng.randf() < 0.7 else -1)
+	var used_ages := [age_charge]
+	if unconf:
+		has_unconf = true
+		age_unconf = _age(age_charge + 6, 60, used_ages)
+	# Folds.
+	var fold_names := ["A", "B", "C"]
+	var xs := _spread(n_folds, 20.0, 100.0)
+	for i in n_folds:
+		var amp := rng.randf_range(6.0, 13.0) if n_folds == 1 else rng.randf_range(5.0, 9.0)
+		if syncline and i == n_folds - 1:
+			amp = -rng.randf_range(4.0, 8.0)
+		var older := unconf and rng.randf() < 0.5
+		var age := _age(age_unconf + 3, 66, used_ages) if older else _age(4, 60 if not unconf else age_unconf - 2, used_ages)
+		structs.append({type = "fold", age = age, name = fold_names[i], amp = amp, x = xs[i],
+			w = rng.randf_range(12.0, 24.0)})
+	# Faults (normal; either dip direction).
+	n_faults = n_flt
+	var fxs := _spread(n_flt, 25.0, 95.0)
+	for i in n_flt:
+		var older := unconf and rng.randf() < 0.35
+		var age := _age(age_unconf + 3, 66, used_ages) if older else _age(3, 60 if not unconf else age_unconf - 2, used_ages)
+		var dir := 1.0 if rng.randf() < 0.6 else -1.0
+		structs.append({type = "fault", age = age, name = "F%d" % (i + 1), idx = i,
+			x0 = fxs[i], slope = dir * rng.randf_range(0.25, 0.5), throw = rng.randf_range(2.0, 9.0)})
+	if unconf:
+		structs.append({type = "unconf", age = age_unconf, name = "U"})
+		structs.append({type = "otilt", age = age_unconf + 1, tilt = rng.randf_range(0.06, 0.16) * (1 if tilt > 0 else -1)})
+	structs.sort_custom(func(a, b): return a.age < b.age)
+	# Put the target interval roughly mid-section today.
+	var up := 0.0
+	for s in structs:
+		if s.type == "fold":
+			up = maxf(up, s.amp)
+	old_offset = rng.randf_range(27.0, 34.0) - target_top - tilt * W * 0.5 + up * 0.4
+	# Re-centre: put the average depth of the target top near row 30.
+	var sum := 0.0
+	var cnt := 0
+	for xi in range(4, W - 4, 6):
+		for zi in range(-80, H * 3):
+			var rr: Array = _restore(xi + 0.5, zi * 0.5, 0.0, true)
+			if rr[1] >= target_top:
+				sum += zi * 0.5
+				cnt += 1
+				break
+	if cnt > 0:
+		old_offset += rng.randf_range(37.0, 43.0) - sum / cnt
+	if has_unconf:
+		# Erode at a level that cuts into the target interval at the highest crest.
+		var shallow := 1e9
+		for xi in range(4, W - 4, 4):
+			for zi in range(0, H * 2):
+				var z := zi * 0.5
+				var rr: Array = _restore(xi + 0.5, z, age_unconf, true)
+				if rr[1] >= target_top:
+					shallow = minf(shallow, z - tilt * (xi + 0.5))
+					break
+		unconf_level = shallow + rng.randf_range(0.5, 4.0)
+
+
+## Oil window relative to the source rock's average depth today, so some of
+## it (usually in the synclines) is mature and some is not.
+func _place_oil_window() -> void:
+	var src_top := 0.0
+	for l in old_layers:
+		if l.lith == SOURCE:
 			break
-		target_top += layers[i].thick
-	base_offset = rng.randf_range(26.0, 34.0) - target_top - tilt * W * 0.5 + fold_amp * 0.5
+		src_top += l.thick
+	var sum := 0.0
+	var cnt := 0
+	for xi in range(4, W - 4, 6):
+		for zi in range(0, H * 2):
+			var rr: Array = _restore(xi + 0.5, zi * 0.5, 0.0, true)
+			if rr[1] >= src_top:
+				sum += zi * 0.5
+				cnt += 1
+				break
+	var avg := sum / cnt if cnt > 0 else 55.0
+	oil_window_row = clampi(int(avg + rng.randf_range(-6.0, 2.0)), 30, H - 6)
 
 
-func _make_history() -> void:
-	age_charge = rng.randi_range(12, 40)
-	age_fold = rng.randi_range(8, 60)
-	age_fault = rng.randi_range(5, 50)
-	# Keep timing clear-cut: at least 3 Myr from the charge.
-	if abs(age_fold - age_charge) < 3:
-		age_fold += 4 if rng.randf() < 0.5 else -4
-	if abs(age_fault - age_charge) < 3:
-		age_fault += 4 if rng.randf() < 0.5 else -4
-	age_fold = clampi(age_fold, 4, 65)
-	age_fault = clampi(age_fault, 3, 65)
-	oil_window_row = rng.randi_range(48, 60)
+func _age(lo: int, hi: int, used: Array) -> int:
+	lo = clampi(lo, 2, 66)
+	hi = clampi(hi, lo, 66)
+	var a := rng.randi_range(lo, hi)
+	for t in 20:
+		var ok := true
+		for u in used:
+			if abs(a - u) < 3:
+				ok = false
+		if ok:
+			break
+		a = rng.randi_range(lo, hi)
+	used.append(a)
+	return a
 
 
-func uplift(x: float) -> float:
-	return fold_amp * exp(-pow((x - fold_x) / fold_w, 2.0))
+func _spread(n: int, lo: float, hi: float) -> Array:
+	var out := []
+	var span := (hi - lo) / n
+	for i in n:
+		out.append(lo + span * (i + rng.randf_range(0.2, 0.8)))
+	out.shuffle()
+	return out
 
 
-func fault_col(z: float) -> float:
-	return fault_x0 + z * fault_slope
+## Undo the history at present (or config-T) position (x, z), youngest first.
+## Structures with age <= T have not happened in config T and are skipped.
+## Returns [package (0 old, 1 young), restored depth or height, hanging-wall mask].
+func _restore(x: float, z: float, T := 0.0, below_unconf_only := false) -> Array:
+	var zz := z - tilt * x
+	var mask := 0
+	for s in structs:
+		if s.age <= T:
+			continue
+		match s.type:
+			"fault":
+				var xf: float = s.x0 + zz * s.slope
+				if (x - xf) * signf(s.slope) > 0.0:
+					zz -= s.throw
+					mask |= 1 << s.idx
+			"fold":
+				zz += s.amp * exp(-pow((x - s.x) / s.w, 2.0))
+			"unconf":
+				if zz < unconf_level and not below_unconf_only:
+					return [1, unconf_level - zz, mask]
+			"otilt":
+				zz -= s.tilt * x
+	return [0, zz - old_offset, mask]
 
 
-func layer_thick(i: int, x: float) -> float:
-	var l: Dictionary = layers[i]
-	if l.pinch_x < 0.0:
-		return l.thick
-	return l.thick * clampf((x - l.pinch_x) / 14.0, 0.0, 1.0)
-
-
-## Lithology at fractional (column, row), present day or with structures removed.
-func lith_at(x: float, z: float, with_fold := true, with_fault := true) -> int:
-	var r := z - tilt * x - base_offset
-	if with_fold:
-		r += uplift(x)
-	if with_fault and x > fault_col(z):
-		r -= fault_throw
+func _old_lith(x: float, r: float) -> int:
 	if r < 0.0:
 		return SHALE
 	var acc := 0.0
-	for i in layers.size():
-		acc += layer_thick(i, x)
+	for l in old_layers:
+		var t: float = l.thick
+		if l.pinch_x >= 0.0:
+			t *= clampf((x - l.pinch_x) / 14.0, 0.0, 1.0)
+		acc += t
 		if r < acc:
-			return layers[i].lith
+			return l.lith
 	return BASE
 
 
-func _build_lith(with_fold: bool, with_fault: bool) -> PackedByteArray:
-	var g := PackedByteArray()
-	g.resize(W * H)
+func _young_lith(h: float) -> int:
+	var acc := 0.0
+	for l in young_layers:
+		acc += l.thick
+		if h < acc:
+			return l.lith
+	return SHALE
+
+
+func lith_at(x: float, z: float, T := 0.0) -> int:
+	var rr := _restore(x, z, T)
+	return _young_lith(rr[1]) if rr[0] == 1 else _old_lith(x, rr[1])
+
+
+## Shale gouge ratio at a fault point: share of non-sand in the window of
+## strata (one throw long) that slid past it.
+func _sgr(x: float, package: int, r: float, throw: float) -> float:
+	var n := 0
+	for k in 8:
+		var d := (k + 0.5) / 8.0 * throw
+		var l := _young_lith(r + d) if package == 1 else _old_lith(x, r - d)
+		if l != SAND:
+			n += 1
+	return n / 8.0
+
+
+func _grid(T: float) -> Dictionary:
+	var gl := PackedByteArray()
+	var gm := PackedInt32Array()
+	var gr := PackedFloat32Array()
+	var gp := PackedByteArray()
+	gl.resize(W * H)
+	gm.resize(W * H)
+	gr.resize(W * H)
+	gp.resize(W * H)
 	for z in H:
 		for x in W:
-			g[z * W + x] = lith_at(x + 0.5, z + 0.5, with_fold, with_fault)
-	return g
+			var i := z * W + x
+			var rr := _restore(x + 0.5, z + 0.5, T)
+			gp[i] = rr[0]
+			gr[i] = rr[1]
+			gm[i] = rr[2]
+			gl[i] = _young_lith(rr[1]) if rr[0] == 1 else _old_lith(x + 0.5, rr[1])
+	# Fault seal: sand-on-sand contacts across a fault leak unless the gouge is shaley.
+	var throws := {}
+	for s in structs:
+		if s.type == "fault":
+			throws[s.idx] = s.throw
+	var bh := PackedByteArray()
+	var bv := PackedByteArray()
+	bh.resize(W * H)
+	bv.resize(W * H)
+	for i in W * H:
+		if gl[i] != SAND:
+			continue
+		var x := i % W
+		if x < W - 1 and gl[i + 1] == SAND and gm[i] != gm[i + 1]:
+			bh[i] = 1 if _sealing(i, i + 1, gm, gr, gp, throws) else 0
+		if i + W < W * H and gl[i + W] == SAND and gm[i] != gm[i + W]:
+			bv[i] = 1 if _sealing(i, i + W, gm, gr, gp, throws) else 0
+	return {lith = gl, mask = gm, r = gr, pkg = gp, bh = bh, bv = bv}
+
+
+func _sealing(a: int, b: int, gm: PackedInt32Array, gr: PackedFloat32Array, gp: PackedByteArray, throws: Dictionary) -> bool:
+	var diff := gm[a] ^ gm[b]
+	for j in throws:
+		if diff & (1 << j):
+			var fw := a if (gm[a] & (1 << j)) == 0 else b
+			if _sgr(fw % W + 0.5, gp[fw], gr[fw], throws[j]) > SEAL_SGR:
+				return true
+	return false
 
 
 static func perm(l: int) -> bool:
 	return l == SAND
 
 
-# ---------------------------------------------------------------- physics
+# ================================================================ physics
 
-## Priority flood from outlets (surface and section edges). Returns, for each
-## permeable cell, the shallowest depth oil there would have to pass through
-## to escape. Cells with fill > row are inside a closed trap. Sealed bodies
-## get H (fully closed).
-func _flood(g: PackedByteArray) -> PackedInt32Array:
+func _nbrs(c: int, gg: Dictionary) -> Array:
+	var x := c % W
+	var z := c / W
+	var bh: PackedByteArray = gg.bh
+	var bv: PackedByteArray = gg.bv
+	var out := []
+	if z > 0 and bv[c - W] == 0: out.append(c - W)
+	if x > 0 and bh[c - 1] == 0: out.append(c - 1)
+	if x < W - 1 and bh[c] == 0: out.append(c + 1)
+	if z < H - 1 and bv[c] == 0: out.append(c + W)
+	return out
+
+
+## Priority flood from outlets (surface, section edges): per sand cell, the
+## shallowest depth oil there must pass to escape. fill > row means trapped.
+func _flood(gg: Dictionary) -> PackedInt32Array:
+	var gl: PackedByteArray = gg.lith
 	var f := PackedInt32Array()
 	f.resize(W * H)
 	f.fill(-1)
@@ -176,40 +374,29 @@ func _flood(g: PackedByteArray) -> PackedInt32Array:
 	for i in H + 1:
 		buckets.append([])
 	for i in W * H:
-		if not perm(g[i]):
+		if gl[i] != SAND:
 			continue
 		var x := i % W
 		var z := i / W
 		if z == 0 or x == 0 or x == W - 1:
 			f[i] = z
 			buckets[z].append(i)
-	var level := 0
-	while level < H:
-		if buckets[level].is_empty():
-			level += 1
+	var lv := 0
+	while lv < H:
+		if buckets[lv].is_empty():
+			lv += 1
 			continue
-		var c: int = buckets[level].pop_back()
-		for n in _nbrs(c):
-			if f[n] != -1 or not perm(g[n]):
+		var c: int = buckets[lv].pop_back()
+		for n in _nbrs(c, gg):
+			if f[n] != -1 or gl[n] != SAND:
 				continue
-			var nl := maxi(level, n / W)
+			var nl := maxi(lv, n / W)
 			f[n] = nl
 			buckets[nl].append(n)
 	for i in W * H:
-		if perm(g[i]) and f[i] == -1:
+		if gl[i] == SAND and f[i] == -1:
 			f[i] = H
 	return f
-
-
-func _nbrs(c: int) -> Array:
-	var x := c % W
-	var z := c / W
-	var out := []
-	if z > 0: out.append(c - W)
-	if x > 0: out.append(c - 1)
-	if x < W - 1: out.append(c + 1)
-	if z < H - 1: out.append(c + W)
-	return out
 
 
 func _find_pools() -> void:
@@ -218,7 +405,7 @@ func _find_pools() -> void:
 	pool_of.resize(W * H)
 	pool_of.fill(-1)
 	for i in W * H:
-		if pool_of[i] != -1 or not perm(lith[i]) or fill[i] <= i / W:
+		if pool_of[i] != -1 or lith[i] != SAND or fill[i] <= i / W:
 			continue
 		var id := pools.size()
 		var cells := []
@@ -230,130 +417,169 @@ func _find_pools() -> void:
 			cells.append(c)
 			if c / W < crest / W:
 				crest = c
-			for n in _nbrs(c):
-				if pool_of[n] == -1 and perm(lith[n]) and fill[n] > n / W and fill[n] == fill[i]:
+			for n in _nbrs(c, g):
+				if pool_of[n] == -1 and lith[n] == SAND and fill[n] > n / W and fill[n] == fill[i]:
 					pool_of[n] = id
 					stack.append(n)
 		pools.append({
-			cells = cells, crest = crest, spill = fill[i], charged = false,
-			late = false, needs_fold = false, needs_fault = false,
-			oil_cells = 0, found = false, kind = "",
+			cells = cells, crest = crest, spill = fill[i], late = false, formed_by = "",
+			oil_cells = 0, reached = false, found = false, kind = "",
 		})
 
 
-## Which structures a trap needs, and whether it existed at peak charge.
-## We rebuild the section with the fold and/or fault removed and check
-## whether the same rock is still inside a closure.
-func _classify_timing() -> void:
-	var variants := {}
-	for key in [[false, true], [true, false], [false, false]]:
-		var g := _build_lith(key[0], key[1])
-		variants[key] = [g, _flood(g)]
-	var fold_early := age_fold > age_charge
-	var fault_early := age_fault > age_charge
-	for p in pools:
-		var t_nofold := _still_trapped(p, variants[[false, true]], true, false)
-		var t_nofault := _still_trapped(p, variants[[true, false]], false, true)
-		var t_none := _still_trapped(p, variants[[false, false]], true, true)
-		var existed := true
-		if not (fold_early and fault_early):
-			if fold_early:
-				existed = t_nofault
-			elif fault_early:
-				existed = t_nofold
-			else:
-				existed = t_none
-		p.late = not existed and not t_none
-		p.needs_fold = not t_nofold or (not t_none and not fault_early)
-		p.needs_fault = not t_nofault or (not t_none and not fold_early)
-		if t_none:
-			p.kind = "Stratigraphic trap"
-		elif not t_nofold and t_nofault:
-			p.kind = "Anticline"
-		elif t_nofold and not t_nofault:
-			p.kind = "Fault trap"
-		else:
-			p.kind = "Faulted anticline"
+## Where does a present-day cell sit in config T (structures younger than T
+## undone)? Returns its row there.
+func _to_config(x: float, z: float, T: float) -> float:
+	var zz := z - tilt * x
+	for s in structs:
+		if s.age > T:
+			break
+		match s.type:
+			"fault":
+				var xf: float = s.x0 + zz * s.slope
+				if (x - xf) * signf(s.slope) > 0.0:
+					zz -= s.throw
+			"fold":
+				zz += s.amp * exp(-pow((x - s.x) / s.w, 2.0))
+	return zz + tilt * x
 
 
-func _still_trapped(p: Dictionary, v: Array, no_fold: bool, no_fault: bool) -> bool:
-	var g: PackedByteArray = v[0]
-	var f: PackedInt32Array = v[1]
+func _exists_in(p: Dictionary, gg: Dictionary, f: PackedInt32Array, T: float) -> bool:
+	var gl: PackedByteArray = gg.lith
 	for c in p.cells:
 		var x: int = c % W
-		var z: int = c / W
-		var zz := float(z)
-		if no_fault and x + 0.5 > fault_col(z + 0.5):
-			zz -= fault_throw
-		if no_fold:
-			zz += uplift(x + 0.5)
-		var zi := int(round(zz))
+		var zi := int(round(_to_config(x + 0.5, c / W + 0.5, T) - 0.5))
 		if zi < 0 or zi >= H:
 			continue
 		var j := zi * W + x
-		if perm(g[j]) and f[j] > zi:
+		if gl[j] == SAND and f[j] > zi:
 			return true
 	return false
 
 
-## Invasion percolation: oil always invades the shallowest reachable cell,
-## filling traps top-down until it spills, and stops once it escapes.
+## Trap type from its surroundings, and whether it already existed at peak charge.
+func _classify() -> void:
+	var g_charge := _grid(age_charge)
+	var f_charge := _flood(g_charge)
+	var gm: PackedInt32Array = g.mask
+	var gp: PackedByteArray = g.pkg
+	var young := []
+	for s in structs:
+		if s.age < age_charge and s.type in ["fold", "fault"]:
+			young.append(s)
+	young.reverse()  # oldest first
+	for p in pools:
+		var fault := false
+		var trunc := false
+		var pinch := false
+		for c in p.cells:
+			for n in [c - 1, c + 1, c - W, c + W]:
+				if n < 0 or n >= W * H:
+					continue
+				if gm[n] != gm[c]:
+					fault = true
+				if gp[n] != gp[c]:
+					trunc = true
+			if gp[c] == 0:
+				var r: float = g.r[c]
+				var acc := 0.0
+				for l in old_layers:
+					acc += l.thick
+					if r < acc:
+						if l.pinch_x >= 0.0 and absf(c % W - l.pinch_x) < 18.0:
+							pinch = true
+						break
+		if trunc:
+			p.kind = "Truncation trap"
+		elif fault:
+			p.kind = "Fault trap"
+		elif pinch:
+			p.kind = "Pinch-out trap"
+		else:
+			p.kind = "Anticline"
+		if p.cells.size() < 4:
+			continue
+		if not _exists_in(p, g_charge, f_charge, age_charge):
+			p.late = true
+			# Which later event completed the closure?
+			for s in young:
+				var t: float = s.age - 0.5
+				var gt := _grid(t)
+				if _exists_in(p, gt, _flood(gt), t):
+					p.formed_by = "%s %s at %d Ma" % ["fault" if s.type == "fault" else ("syncline" if s.amp < 0 else "anticline"), s.name, s.age]
+					break
+
+
+## Invasion percolation from the mature kitchen. Oil always takes the
+## shallowest reachable cell, so traps fill top-down and spill onward. The
+## charge is finite: it runs out, leaving traps further along the route dry.
 func _migrate() -> void:
 	oil = PackedByteArray()
 	oil.resize(W * H)
 	path = PackedByteArray()
 	path.resize(W * H)
+	reach = PackedByteArray()
+	reach.resize(W * H)
 	var entries := []
+	var mature := 0
 	for x in W:
 		for z in range(1, H):
 			var i := z * W + x
-			if lith[i] == SOURCE and lith[i - W] != SOURCE:
-				if z >= oil_window_row and perm(lith[i - W]):
-					entries.append(i - W)
-				break
+			if lith[i] == SOURCE and z >= oil_window_row:
+				mature += 1
+			if lith[i] == SOURCE and lith[i - W] != SOURCE and z >= oil_window_row and lith[i - W] == SAND:
+				entries.append(i - W)
+	var seq := []
 	for e in entries:
-		if path[e] == 1:
+		if reach[e] == 1:
 			continue
-		var queued := {}
+		var queued := {e: true}
 		var buckets: Array = []
 		for k in H:
 			buckets.append([])
 		buckets[e / W].append(e)
-		queued[e] = true
-		var level := 0
+		var lv := 0
 		var steps := 0
-		while level < H and steps < W * H:
-			if buckets[level].is_empty():
-				level += 1
+		while lv < H and steps < W * H:
+			if buckets[lv].is_empty():
+				lv += 1
 				continue
 			steps += 1
-			var c: int = buckets[level].pop_back()
-			if path[c] == 1 and c != e:
-				break  # joined an earlier migration route
-			path[c] = 1
+			var c: int = buckets[lv].pop_back()
+			if reach[c] == 1:
+				break
+			reach[c] = 1
+			seq.append(c)
 			var x := c % W
 			var z := c / W
 			if z == 0 or x == 0 or x == W - 1:
-				break  # escaped
-			for n in _nbrs(c):
-				if queued.has(n) or not perm(lith[n]):
+				break
+			for n in _nbrs(c, g):
+				if queued.has(n) or lith[n] != SAND:
 					continue
 				queued[n] = true
 				var nz: int = n / W
 				buckets[nz].append(n)
-				if nz < level:
-					level = nz
+				if nz < lv:
+					lv = nz
+	var budget := mature * richness * 0.3
+	for c in seq:
+		if budget <= 0.0:
+			break
+		path[c] = 1
+		var pid := pool_of[c]
+		if pid >= 0 and not pools[pid].late:
+			oil[c] = 1
+			pools[pid].oil_cells += 1
+			budget -= 1.0
+		else:
+			budget -= 0.05
 	for p in pools:
-		var reached := false
+		p.charged = p.oil_cells > 0
 		for c in p.cells:
-			if path[c] == 1:
-				reached = true
+			if reach[c] == 1:
+				p.reached = true
 				break
-		p.charged = reached and not p.late
-		if p.charged:
-			for c in p.cells:
-				oil[c] = 1
-			p.oil_cells = p.cells.size()
 
 
 func _pick_offset_well() -> void:
@@ -378,7 +604,11 @@ func _pick_offset_well() -> void:
 	offset_well_x = best
 
 
-# ---------------------------------------------------------------- queries
+# ================================================================ queries
+
+func pool_mmbbl(p: Dictionary) -> float:
+	return p.oil_cells * MMBBL_PER_CELL
+
 
 func total_oil_cells() -> int:
 	var n := 0
@@ -387,22 +617,65 @@ func total_oil_cells() -> int:
 	return n
 
 
-func pool_mmbbl(p: Dictionary) -> float:
-	return p.oil_cells * MMBBL_PER_CELL
-
-
 ## How interesting this basin is as a puzzle (used to reject dull seeds).
 func puzzle_score() -> float:
-	var big_oil := 0
+	var big := 0
 	var decoys := 0
 	for p in pools:
-		if p.oil_cells >= 6:
-			big_oil += 1
-		elif not p.charged and p.cells.size() >= 6:
+		if p.oil_cells >= 5:
+			big += 1
+		if p.cells.size() >= 5 and (p.oil_cells == 0 or p.oil_cells < p.cells.size() * 0.6):
 			decoys += 1
-	if big_oil == 0:
+	if big == 0:
 		return 0.5 if decoys > 0 else 0.0
-	return 1.0 + big_oil * 0.6 + decoys * 0.8
+	if level >= 2 and decoys == 0:
+		return 0.6
+	return 1.0 + big * 0.5 + decoys * 0.7
+
+
+func source_quality() -> String:
+	if richness >= 1.2:
+		return "rich (TOC ~5%, Type II)"
+	if richness >= 0.7:
+		return "fair (TOC ~2.5%, Type II)"
+	return "lean (TOC ~1%, mixed Type II/III)"
+
+
+## Events for the basin-history strip, oldest first.
+func events() -> Array:
+	var out := []
+	for s in structs:
+		match s.type:
+			"fold":
+				out.append({age = s.age, text = "%s %s" % ["Anticline" if s.amp > 0 else "Syncline", s.name], kind = "fold"})
+			"fault":
+				out.append({age = s.age, text = "Fault %s" % s.name, kind = "fault"})
+			"unconf":
+				out.append({age = s.age, text = "Erosion", kind = "unconf"})
+	out.append({age = age_charge, text = "Peak charge", kind = "charge"})
+	out.sort_custom(func(a, b): return a.age > b.age)
+	return out
+
+
+## Where to tag each fault and fold along the top of the section.
+func tags() -> Array:
+	var out := []
+	var gm: PackedInt32Array = g.mask
+	for s in structs:
+		if s.type == "fault":
+			var bit: int = 1 << s.idx
+			var found := false
+			for z in H:
+				for x in W - 1:
+					if (gm[z * W + x] & bit) != (gm[z * W + x + 1] & bit):
+						out.append({text = s.name, x = x + 1.0, z = z, kind = "fault"})
+						found = true
+						break
+				if found:
+					break
+		elif s.type == "fold":
+			out.append({text = s.name, x = s.x, z = 0, kind = "fold"})
+	return out
 
 
 ## Result of drilling a vertical well at column x.
@@ -419,14 +692,21 @@ func drill(x: int) -> Dictionary:
 		if oil[i] == 1:
 			if not found.has(pid):
 				found.append(pid)
-		elif pid >= 0 and pools[pid].cells.size() >= 4:
-			var p: Dictionary = pools[pid]
-			if p.late:
-				reasons.append({prio = 3, text = _late_text(p)})
-			else:
-				reasons.append({prio = 2, text = "%s at %s m is closed but empty: no migration route from the kitchen reaches it." % [p.kind, _m(p.crest / W)]})
+			continue
+		if pid < 0 or pools[pid].cells.size() < 4:
+			reasons.append({prio = 1, text = "Sands are water-wet: no closure here. Outside the trap, below its spill point, or a leaking fault."})
+			continue
+		var p: Dictionary = pools[pid]
+		var depth := _m(p.crest / W)
+		if p.late and p.reached:
+			var by: String = p.formed_by if p.formed_by != "" else "a later movement"
+			reasons.append({prio = 5, text = "%s at %s m formed too late: closure completed with %s, after peak charge at %d Ma." % [p.kind, depth, by, age_charge]})
+		elif p.oil_cells > 0:
+			reasons.append({prio = 4, text = "Below the oil-water contact: the %s at %s m is underfilled. The charge ran out before filling it to spill." % [p.kind.to_lower(), depth]})
+		elif p.reached:
+			reasons.append({prio = 3, text = "%s at %s m is on the migration route but empty: traps nearer the kitchen took all the charge." % [p.kind, depth]})
 		else:
-			reasons.append({prio = 1, text = "Sands are water-wet: no closure at this location (outside the trap or below the spill point)."})
+			reasons.append({prio = 2, text = "%s at %s m is closed but empty: no migration route from the kitchen reaches it." % [p.kind, depth]})
 	var new_mmbbl := 0.0
 	var new_pools := []
 	for pid in found:
@@ -444,17 +724,6 @@ func drill(x: int) -> Dictionary:
 		repeat = not found.is_empty() and new_pools.is_empty(),
 		mmbbl = new_mmbbl, pools = new_pools, reason = reason,
 	}
-
-
-func _late_text(p: Dictionary) -> String:
-	var parts := []
-	if p.needs_fold and age_fold < age_charge:
-		parts.append("the fold grew at %d Ma" % age_fold)
-	if p.needs_fault and age_fault < age_charge:
-		parts.append("the fault moved at %d Ma" % age_fault)
-	if parts.is_empty():
-		parts.append("its closure only completed at %d Ma" % mini(age_fold, age_fault))
-	return "%s formed too late: %s, after peak charge at %d Ma." % [p.kind, " and ".join(parts), age_charge]
 
 
 func _m(row: int) -> String:

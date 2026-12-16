@@ -1,18 +1,20 @@
 extends SceneTree
 func _init():
-	var t := Time.get_ticks_msec()
-	var n_oil := 0; var n_decoy := 0; var n_late := 0; var good := 0
-	var kinds := {}
-	for s in 60:
-		var b := Basin.new(); b.generate(s)
-		var sc := b.puzzle_score()
-		if sc >= 1.0: good += 1
-		for p in b.pools:
-			if p.cells.size() < 4: continue
-			var k = p.kind + (" OIL" if p.charged else (" LATE" if p.late else " EMPTY"))
-			kinds[k] = kinds.get(k, 0) + 1
-		if s < 6:
-			print("seed %d score %.1f pools %d oil_cells %d offset %d" % [s, sc, b.pools.size(), b.total_oil_cells(), b.offset_well_x])
-	print("good puzzles: ", good, "/60  time ms ", Time.get_ticks_msec() - t)
-	print(kinds)
+	for lvl in [1, 2, 3, 5]:
+		var t := Time.get_ticks_msec()
+		var good := 0
+		var kinds := {}
+		var oilsum := 0
+		var n := 25
+		for s in n:
+			var b := Basin.new(); b.generate(s * 7 + lvl * 1000, lvl)
+			if b.puzzle_score() >= 1.0: good += 1
+			oilsum += b.total_oil_cells()
+			for p in b.pools:
+				if p.cells.size() < 5: continue
+				var st = "OIL" if p.charged and p.oil_cells >= p.cells.size() else ("UNDER" if p.charged else ("LATE" if p.late else ("DRAINED" if p.reached else "NOROUTE")))
+				var k = p.kind + " " + st
+				kinds[k] = kinds.get(k, 0) + 1
+		print("level %d: good %d/%d  avg oil %d  ms/basin %d" % [lvl, good, n, oilsum / n, (Time.get_ticks_msec() - t) / n])
+		print("   ", kinds)
 	quit()

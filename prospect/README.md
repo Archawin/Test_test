@@ -10,16 +10,22 @@ Throwaway spike: no tests, no saved progress, no purchases yet.
 Open this folder in Godot 4.7 and press Play (portrait, 480x960 base).
 
 ## How a prospect is made (`scripts/basin.gd`)
+Difficulty rises with the prospect number (1 to 5).
 1. Stratigraphy: overburden, regional seal, 2-3 reservoir sands (one may pinch
-   out), a carrier sand on a source rock, basement.
-2. Structure: regional dip, one anticline, one normal fault.
-3. History: fold age, fault age, peak-charge age, present oil-window depth.
-4. Traps: a priority flood from the outlets (surface, section edges) gives every
-   sand cell its spill level; cells above it are inside a closure.
-5. Timing: the section is rebuilt with the fold and/or fault removed to see
-   which structures each trap needs; traps that only closed after peak charge
-   stay dry.
-6. Migration: invasion percolation from mature source rock (fill-and-spill).
+   out), a carrier sand on a source rock, basement; above a possible
+   unconformity, a younger package whose basal bed is a seal or a thief sand.
+2. History: 1-3 folds (anticlines, sometimes a syncline), 1-3 normal faults
+   dipping either way, optional erosion with an older tilt (angular
+   unconformity), regional tilt. Each event has its own age.
+3. Fault seal: sand-on-sand contacts across a fault leak unless the shale gouge
+   ratio (shale share of the strata that slid past) exceeds 0.55.
+4. Traps: a priority flood from the outlets gives every sand cell its spill
+   level; cells above it are inside a closure.
+5. Timing: the section is rebuilt as it stood at peak charge; closures that did
+   not exist then stay dry, and the event that completed them is named.
+6. Charge: finite volume from the mature kitchen (source below the oil window,
+   scaled by source quality), migrated by invasion percolation. Traps nearest
+   the kitchen fill first; later ones are underfilled or empty.
 
 ## Web build
 `GODOT=/path/to/godot tools/build_web.sh` exports to `../build/web`, splits the

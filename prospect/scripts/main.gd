@@ -48,6 +48,7 @@ var card_btn: Button
 var _card_action: Callable
 
 var _shot_dir := ""
+var _start_at := 1
 
 
 func _ready() -> void:
@@ -59,6 +60,8 @@ func _ready() -> void:
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--shots="):
 			_shot_dir = a.substr(8)
+		if a.begins_with("--prospect="):
+			_start_at = int(a.substr(11))
 	run_seed = 1000 if _shot_dir != "" else int(Time.get_unix_time_from_system()) % 100000
 	_new_run()
 	if _shot_dir != "":
@@ -308,7 +311,8 @@ func _show_card(title: String, title_color: Color, body: String, stats: String, 
 func _new_run() -> void:
 	cash = START_CASH
 	total_oil = 0.0
-	prospect_n = 0
+	prospect_n = _start_at - 1
+	_start_at = 1
 	best = 0.0
 	_next_prospect()
 
@@ -327,17 +331,18 @@ func _next_prospect() -> void:
 	var pick := RandomNumberGenerator.new()
 	pick.seed = run_seed * 131 + prospect_n
 	var allow_barren := pick.randf() < 0.12
-	for tries in 30:
+	var lvl := mini(prospect_n, 5)
+	for tries in 12:
 		var b := Basin.new()
-		b.generate(run_seed * 1000 + prospect_n * 37 + tries)
+		b.generate(run_seed * 1000 + prospect_n * 37 + tries, lvl)
 		var sc := b.puzzle_score()
-		if sc >= 1.0 or (allow_barren and sc > 0.0) or tries == 29:
+		if sc >= 1.0 or (allow_barren and sc > 0.0 and lvl > 1) or tries == 11:
 			basin = b
 			break
 	view.set_basin(basin)
 	timeline.set_basin(basin)
-	lbl_facts.text = ("Oil window today: %s m and deeper. Offset well W-1 drilled at %.1f km (dry); its lithology log is shown beside it. Seismic licence: $%dM. Each well: $%dM. Oil nets $%.1fM per MMbbl."
-		% [_fmt(basin.oil_window_row * Basin.DZ), (basin.offset_well_x + 0.5) * Basin.DX / 1000.0, DATA_FEE, WELL_COST, OIL_VALUE])
+	lbl_facts.text = ("Oil window today: %s m and deeper. Source rock: %s. Offset well W-1 at %.1f km was dry; its log is beside it. Faults seal where shale gouge is high. Well $%dM · oil nets $%.1fM/MMbbl."
+		% [_fmt(basin.oil_window_row * Basin.DZ), basin.source_quality(), (basin.offset_well_x + 0.5) * Basin.DX / 1000.0, WELL_COST, OIL_VALUE])
 	_update()
 
 
@@ -422,7 +427,7 @@ func _update() -> void:
 	lbl_cash.text = "$%dM" % int(round(cash))
 	lbl_cash.add_theme_color_override("font_color", INK if cash >= WELL_COST else BAD)
 	lbl_oil.text = "%d MMbbl" % int(total_oil)
-	lbl_prospect.text = "Prospect %d" % prospect_n
+	lbl_prospect.text = "Prospect %d · difficulty %d" % [prospect_n, basin.level if basin else 1]
 	var revealed: bool = view.reveal
 	btn_geology.disabled = not revealed
 	btn_seismic.modulate = Color.WHITE if not view.show_geology else Color(1, 1, 1, 0.6)
